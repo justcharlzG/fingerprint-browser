@@ -46,7 +46,7 @@ jobs:
   build-macos:
     name: macOS (universal)
     needs: test
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
@@ -65,6 +65,8 @@ jobs:
       - run: npm ci
       - name: Generate app icons
         run: node scripts/ensure-icons.mjs
+      - name: Fetch sing-box sidecar binaries
+        run: node scripts/fetch-sing-box.mjs --targets aarch64-apple-darwin,x86_64-apple-darwin
       - name: Build universal app bundle
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
