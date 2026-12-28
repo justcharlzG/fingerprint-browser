@@ -28,6 +28,9 @@ Actions 页对应运行里下载（artifact
 `fingerprint-browser-macos-universal`，含 SHA256SUMS.txt）；
 打标签或手动勾选 publish_release 时还会发布 GitHub Release。
 应用为 ad-hoc 签名，首次打开请右键「打开」绕过 Gatekeeper 提示。
+注：GitHub macOS arm64 runner 容量紧张时，job 可能长时间排队甚至被
+取消（"job was not acquired by Runner"），这与代码无关，在 Actions
+页对该运行点 Re-run jobs 或重新推送即可重试。
 
 ## 在 Mac 上本地运行（开发）
 
