@@ -1,0 +1,121 @@
+// Mirror of docs/API.md — keep in sync with the Rust serde (camelCase) types.
+
+export type BrowserAppKind = "fingerprint" | "chrome" | "chromium" | "other";
+export type EnvironmentKind = "fingerprint" | "chrome";
+export type ProxyPoolKind = "subscription" | "manual";
+
+export interface BrowserApp {
+  id: string;
+  name: string;
+  appPath: string;
+  executablePath: string;
+  kind: BrowserAppKind;
+  version: string | null;
+  sha256: string | null;
+}
+
+export interface Environment {
+  id: string;
+  name: string;
+  groupName: string;
+  note: string;
+  kind: EnvironmentKind;
+  browserAppId: string;
+  userDataDir: string;
+  customArgs: string[];
+  startupUrl: string | null;
+  proxyNodeId: string | null;
+  seed: number | null;
+  screenWidth: number | null;
+  screenHeight: number | null;
+  timezone: string | null;
+  language: string | null;
+  exitCountry: string | null;
+  createdAt: number;
+  lastLaunchedAt: number | null;
+  running: boolean;
+}
+
+export interface ProxyPool {
+  id: string;
+  name: string;
+  kind: ProxyPoolKind;
+  subscriptionUrl: string | null;
+  updatedAt: number | null;
+}
+
+export interface ProxyNode {
+  id: string;
+  poolId: string;
+  name: string;
+  protocol: string;
+  host: string;
+  port: number;
+  username: string | null;
+  country: string | null;
+  lastExitIp: string | null;
+  lastLatencyMs: number | null;
+  lastCheckedAt: number | null;
+  lastCheckOk: boolean | null;
+  boundEnvIds: string[];
+}
+
+export interface Settings {
+  dataDir: string;
+  defaultStartupUrl: string | null;
+  exitCheckUrl: string;
+  exitCheckEnabled: boolean;
+  allowDirectLaunch: boolean;
+  singboxPath: string | null;
+}
+
+export interface UserDataCandidate {
+  path: string;
+  name: string;
+  profileCount: number;
+  sizeBytes: number;
+  alreadyAdded: boolean;
+}
+
+export interface SyncStatus {
+  active: boolean;
+  masterId: string | null;
+  followerIds: string[];
+  pausedIds: string[];
+  divergedIds: string[];
+}
+
+// ---- Country presets (must match backend) ----
+
+export interface CountryPreset {
+  code: string;
+  name: string;
+  timezone: string;
+  language: string;
+}
+
+export const COUNTRY_PRESETS: CountryPreset[] = [
+  { code: "US", name: "美国", timezone: "America/New_York", language: "en-US" },
+  { code: "JP", name: "日本", timezone: "Asia/Tokyo", language: "ja-JP" },
+  { code: "HK", name: "香港", timezone: "Asia/Hong_Kong", language: "zh-HK" },
+  { code: "SG", name: "新加坡", timezone: "Asia/Singapore", language: "en-SG" },
+  { code: "GB", name: "英国", timezone: "Europe/London", language: "en-GB" },
+  { code: "DE", name: "德国", timezone: "Europe/Berlin", language: "de-DE" },
+  { code: "TW", name: "台湾", timezone: "Asia/Taipei", language: "zh-TW" },
+  { code: "KR", name: "韩国", timezone: "Asia/Seoul", language: "ko-KR" },
+];
+
+export function countryName(code: string | null): string {
+  if (!code) return "—";
+  const p = COUNTRY_PRESETS.find((c) => c.code === code.toUpperCase());
+  return p ? `${p.name} (${p.code})` : code;
+}
+
+export const SCREEN_SIZES: { width: number; height: number; label: string }[] = [
+  { width: 1280, height: 800, label: "1280×800" },
+  { width: 1440, height: 900, label: "1440×900" },
+  { width: 1512, height: 982, label: "1512×982" },
+  { width: 1728, height: 1117, label: "1728×1117" },
+  { width: 1920, height: 1080, label: "1920×1080" },
+  { width: 2560, height: 1440, label: "2560×1440" },
+];

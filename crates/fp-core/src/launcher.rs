@@ -1,0 +1,264 @@
+use crate::fingerprint::{build_launch_args, ProxyEndpoint, WindowPlacement};
+use crate::models::*;
+use crate::proxy_bridge::{start_bridge, BridgeHandle, Upstream};
+use crate::secrets;
+use crate::singbox::{self, SingboxHandle};
+use crate::AppCore;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+pub struct RunningEnv {
+    pub pid: u32,
+    child: Child,
+    bridge: Option<BridgeHandle>,
+    singbox: Option<SingboxHandle>,
+    pub debug_port: Option<u16>,
+}
+
+impl RunningEnv {
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct LaunchOpts {
+    pub debug_port: Option<u16>,
+    pub window: Option<WindowPlacement>,
+}
+
+fn pid_alive(pid: i32) -> bool {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid, 0) == 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// If SingletonLock points at a live pid, return it.
+fn singleton_lock_pid(user_data_dir: &Path) -> Option<i32> {
+    let lock = user_data_dir.join("SingletonLock");
+    let target = std::fs::read_link(&lock).ok()?;
+    let s = target.to_string_lossy();
+    s.rsplit('-').next()?.parse().ok()
+}
+
+impl AppCore {
+    pub fn is_running(&self, env_id: &str) -> bool {
+        self.reap_dead();
+        self.running.lock().unwrap().contains_key(env_id)
+    }
+
+    pub(crate) fn reap_dead(&self) {
+        let mut running = self.running.lock().unwrap();
+        running.retain(|_, r| r.alive());
+    }
+
+    /// Start bridge or sing-box for a node; returns local endpoint + handles.
+    pub(crate) async fn start_proxy_for_node(
+        &self,
+        node: &ProxyNode,
+    ) -> Result<(ProxyEndpoint, Option<BridgeHandle>, Option<SingboxHandle>), String> {
+        match node.protocol.as_str() {
+            "socks5" | "http" | "https" => {
+                let password = self.secrets.get(&secrets::node_password_key(&node.id));
+                let upstream = if node.protocol == "socks5" {
+                    Upstream::Socks5 {
+                        host: node.host.clone(),
+                        port: node.port as u16,
+                        username: node.username.clone(),
+                        password,
+                    }
+                } else {
+                    Upstream::Http {
+                        host: node.host.clone(),
+                        port: node.port as u16,
+                        username: node.username.clone(),
+                        password,
+                    }
+                };
+                let bridge = start_bridge(upstream).await?;
+                let endpoint = ProxyEndpoint {
+                    scheme: "http".to_string(),
+                    port: bridge.port,
+                };
+                Ok((endpoint, Some(bridge), None))
+            }
+            _ => {
+                let raw_uri = self
+                    .secrets
+                    .get(&secrets::node_raw_uri_key(&node.id))
+                    .ok_or_else(|| "节点缺少原始 URI，请刷新订阅后重试".to_string())?;
+                let settings = self.get_settings();
+                // Lock sing-box hash on first use, verify afterwards.
+                let expected = match self.store.get_kv("singboxSha256") {
+                    Some(h) => Some(h),
+                    None => {
+                        if let Some(p) = settings.singbox_path.as_deref() {
+                            if Path::new(p).exists() {
+                                if let Ok(h) = singbox::sha256_file(Path::new(p)) {
+                                    let _ = self.store.set_kv("singboxSha256", &h);
+                                    Some(h)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                };
+                let work_dir = self.data_dir.join("singbox");
+                let handle = singbox::start_singbox(
+                    node,
+                    &raw_uri,
+                    settings.singbox_path.as_deref(),
+                    expected.as_deref(),
+                    &work_dir,
+                )
+                .await?;
+                let endpoint = ProxyEndpoint {
+                    scheme: "socks5".to_string(),
+                    port: handle.port,
+                };
+                Ok((endpoint, None, Some(handle)))
+            }
+        }
+    }
+
+    pub fn launch_environment(&self, id: &str) -> Result<(), String> {
+        self.runtime
+            .block_on(self.launch_with_opts(id, LaunchOpts::default()))
+    }
+
+    pub(crate) async fn launch_with_opts(&self, id: &str, opts: LaunchOpts) -> Result<(), String> {
+        self.reap_dead();
+        if self.running.lock().unwrap().contains_key(id) {
+            return Err("该环境已在运行".to_string());
+        }
+        let env = self
+            .store
+            .get_environment(id)?
+            .ok_or_else(|| "环境不存在".to_string())?;
+        let app = self
+            .store
+            .get_browser_app(&env.browser_app_id)?
+            .ok_or_else(|| "浏览器应用不存在，请先在设置中添加".to_string())?;
+        if !Path::new(&app.executable_path).exists() {
+            return Err(format!("浏览器可执行文件不存在: {}", app.executable_path));
+        }
+        // Fingerprint kernel hash pinning.
+        if app.kind == "fingerprint" {
+            let actual = singbox::sha256_file(Path::new(&app.executable_path))?;
+            match &app.sha256 {
+                None => {
+                    self.store.update_browser_app_sha(&app.id, &actual)?;
+                }
+                Some(expected) if !actual.eq_ignore_ascii_case(expected) => {
+                    return Err(
+                        "指纹内核哈希与已锁定值不一致，已阻止启动（内核可能被替换或已升级，请审计后重新添加）"
+                            .to_string(),
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        let profile_dir = Path::new(&env.user_data_dir);
+        if env.kind == "fingerprint" {
+            std::fs::create_dir_all(profile_dir).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ =
+                    std::fs::set_permissions(profile_dir, std::fs::Permissions::from_mode(0o700));
+            }
+        } else if !profile_dir.is_dir() {
+            return Err(format!("user-data-dir 不存在: {}", env.user_data_dir));
+        }
+        if let Some(pid) = singleton_lock_pid(profile_dir) {
+            if pid_alive(pid) {
+                return Err(format!(
+                    "该 user-data-dir 正被另一个浏览器进程占用 (pid {pid})，请先关闭它"
+                ));
+            }
+        }
+
+        // Proxy (fail-closed: no node + no direct-launch allowance = refuse).
+        let settings = self.get_settings();
+        let (endpoint, bridge, singbox_handle) = match &env.proxy_node_id {
+            Some(node_id) => {
+                let node = self
+                    .store
+                    .get_proxy_node(node_id)?
+                    .ok_or_else(|| "绑定的代理节点不存在".to_string())?;
+                let (ep, b, s) = self.start_proxy_for_node(&node).await?;
+                (Some(ep), b, s)
+            }
+            None => {
+                if !settings.allow_direct_launch {
+                    return Err(
+                        "该环境未绑定代理节点，已阻止直连启动（可在设置中允许直连）".to_string()
+                    );
+                }
+                (None, None, None)
+            }
+        };
+
+        let args = build_launch_args(&env, endpoint.as_ref(), opts.debug_port, opts.window);
+        let child = Command::new(&app.executable_path)
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("启动浏览器失败: {e}"))?;
+        let pid = child.id();
+        self.store.touch_launched(id);
+        self.running.lock().unwrap().insert(
+            id.to_string(),
+            RunningEnv {
+                pid,
+                child,
+                bridge,
+                singbox: singbox_handle,
+                debug_port: opts.debug_port,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn stop_environment(&self, id: &str) -> Result<(), String> {
+        let mut running = self.running.lock().unwrap();
+        let mut entry = running
+            .remove(id)
+            .ok_or_else(|| "该环境未在运行（或不是由本应用启动）".to_string())?;
+        drop(running);
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(entry.pid as i32, libc::SIGTERM);
+        }
+        for _ in 0..50 {
+            if matches!(entry.child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if matches!(entry.child.try_wait(), Ok(None)) {
+            let _ = entry.child.kill();
+            let _ = entry.child.wait();
+        }
+        if let Some(b) = &entry.bridge {
+            b.stop();
+        }
+        if let Some(s) = &mut entry.singbox {
+            s.stop();
+        }
+        Ok(())
+    }
+}

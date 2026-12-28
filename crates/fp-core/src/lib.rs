@@ -1,0 +1,546 @@
+pub mod checker;
+pub mod fingerprint;
+pub mod importer;
+pub mod launcher;
+pub mod models;
+pub mod proxy_bridge;
+pub mod secrets;
+pub mod singbox;
+pub mod store;
+pub mod subscription;
+pub mod sync;
+
+use models::*;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub struct AppCore {
+    pub(crate) store: store::Store,
+    pub(crate) secrets: secrets::SecretStore,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) runtime: tokio::runtime::Runtime,
+    pub(crate) running: Mutex<HashMap<String, launcher::RunningEnv>>,
+    pub(crate) sync_session: Mutex<Option<sync::SyncSession>>,
+}
+
+impl AppCore {
+    pub fn new(data_dir: PathBuf) -> Result<AppCore, String> {
+        std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let store = store::Store::open(&data_dir)?;
+        let secrets = secrets::SecretStore::new(&data_dir);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(AppCore {
+            store,
+            secrets,
+            data_dir,
+            runtime,
+            running: Mutex::new(HashMap::new()),
+            sync_session: Mutex::new(None),
+        })
+    }
+
+    // ---------- settings ----------
+    pub fn get_settings(&self) -> Settings {
+        match self.store.get_kv("settings") {
+            Some(s) => serde_json::from_str(&s).unwrap_or_else(|_| self.default_settings()),
+            None => self.default_settings(),
+        }
+    }
+    fn default_settings(&self) -> Settings {
+        Settings {
+            data_dir: self.data_dir.to_string_lossy().to_string(),
+            default_startup_url: None,
+            exit_check_url: "https://ip-api.com/json/?fields=query,countryCode".to_string(),
+            exit_check_enabled: true,
+            allow_direct_launch: false,
+            singbox_path: None,
+        }
+    }
+    pub fn update_settings(&self, settings: Settings) -> Result<Settings, String> {
+        std::fs::create_dir_all(&settings.data_dir).map_err(|e| e.to_string())?;
+        self.store.set_kv(
+            "settings",
+            &serde_json::to_string(&settings).map_err(|e| e.to_string())?,
+        )?;
+        Ok(settings)
+    }
+
+    // ---------- browser apps ----------
+    pub fn list_browser_apps(&self) -> Result<Vec<BrowserApp>, String> {
+        self.store.list_browser_apps()
+    }
+
+    fn resolve_app(app_path: &str) -> Result<(String, Option<String>), String> {
+        let path = Path::new(app_path);
+        if !path.exists() {
+            return Err(format!("应用不存在: {app_path}"));
+        }
+        if path.is_file() {
+            return Ok((app_path.to_string(), None));
+        }
+        let macos_dir = path.join("Contents").join("MacOS");
+        let mut exe: Option<PathBuf> = None;
+        if macos_dir.is_dir() {
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let preferred = macos_dir.join(&stem);
+            if preferred.is_file() {
+                exe = Some(preferred);
+            } else if let Ok(entries) = std::fs::read_dir(&macos_dir) {
+                for e in entries.flatten() {
+                    if e.path().is_file() {
+                        exe = Some(e.path());
+                        break;
+                    }
+                }
+            }
+        }
+        let exe = exe.ok_or_else(|| format!("在 {app_path} 中找不到可执行文件"))?;
+        // Version from Info.plist (simple XML scan).
+        let version = std::fs::read_to_string(path.join("Contents").join("Info.plist"))
+            .ok()
+            .and_then(|plist| {
+                let key = "CFBundleShortVersionString";
+                let idx = plist.find(key)?;
+                let rest = &plist[idx + key.len()..];
+                let start = rest.find("<string>")? + "<string>".len();
+                let end = rest[start..].find("</string>")? + start;
+                Some(rest[start..end].to_string())
+            });
+        Ok((exe.to_string_lossy().to_string(), version))
+    }
+
+    pub fn add_browser_app(
+        &self,
+        app_path: String,
+        name: String,
+        kind: String,
+    ) -> Result<BrowserApp, String> {
+        if let Some(existing) = self.store.find_browser_app_by_path(&app_path) {
+            return Ok(existing);
+        }
+        let (executable_path, version) = Self::resolve_app(&app_path)?;
+        let sha256 = if kind == "fingerprint" {
+            Some(singbox::sha256_file(Path::new(&executable_path))?)
+        } else {
+            None
+        };
+        let app = BrowserApp {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            app_path,
+            executable_path,
+            kind,
+            version,
+            sha256,
+        };
+        self.store.insert_browser_app(&app)?;
+        Ok(app)
+    }
+
+    pub fn detect_browser_apps(&self) -> Result<Vec<BrowserApp>, String> {
+        const CANDIDATES: &[(&str, &str, &str)] = &[
+            ("/Applications/Google Chrome.app", "Google Chrome", "chrome"),
+            ("/Applications/Chromium.app", "Chromium", "chromium"),
+            (
+                "/Applications/Brave Browser.app",
+                "Brave Browser",
+                "chromium",
+            ),
+            (
+                "/Applications/Microsoft Edge.app",
+                "Microsoft Edge",
+                "chromium",
+            ),
+            ("/Applications/Arc.app", "Arc", "chromium"),
+            ("/Applications/Vivaldi.app", "Vivaldi", "chromium"),
+            ("/Applications/Opera.app", "Opera", "chromium"),
+        ];
+        for (path, name, kind) in CANDIDATES {
+            if Path::new(path).exists() {
+                let _ = self.add_browser_app(path.to_string(), name.to_string(), kind.to_string());
+            }
+        }
+        self.list_browser_apps()
+    }
+
+    pub fn delete_browser_app(&self, id: &str) -> Result<(), String> {
+        self.store.delete_browser_app(id)
+    }
+
+    // ---------- environments ----------
+    pub fn list_environments(&self) -> Result<Vec<Environment>, String> {
+        self.reap_dead();
+        let running_ids: HashSet<String> = self.running.lock().unwrap().keys().cloned().collect();
+        let mut envs = self.store.list_environments()?;
+        for e in &mut envs {
+            e.running = running_ids.contains(&e.id);
+        }
+        Ok(envs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_fingerprint_env(
+        &self,
+        name: String,
+        group_name: String,
+        browser_app_id: String,
+        proxy_node_id: Option<String>,
+        exit_country: Option<String>,
+        timezone: Option<String>,
+        language: Option<String>,
+        screen_width: Option<i64>,
+        screen_height: Option<i64>,
+        startup_url: Option<String>,
+        custom_args: Vec<String>,
+    ) -> Result<Environment, String> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let seed = fingerprint::random_seed();
+        let (sw, sh) = fingerprint::screen_for_seed(seed);
+        let (preset_tz, preset_lang) = exit_country
+            .as_deref()
+            .and_then(fingerprint::country_preset)
+            .map(|(tz, lang)| (Some(tz.to_string()), Some(lang.to_string())))
+            .unwrap_or((None, None));
+        let settings = self.get_settings();
+        let user_data_dir = Path::new(&settings.data_dir)
+            .join("profiles")
+            .join(&id)
+            .to_string_lossy()
+            .to_string();
+        let env = Environment {
+            id,
+            name,
+            group_name,
+            note: String::new(),
+            kind: "fingerprint".to_string(),
+            browser_app_id,
+            user_data_dir,
+            custom_args,
+            startup_url: startup_url.or(settings.default_startup_url.clone()),
+            proxy_node_id,
+            seed: Some(seed),
+            screen_width: Some(screen_width.unwrap_or(sw)),
+            screen_height: Some(screen_height.unwrap_or(sh)),
+            timezone: timezone.or(preset_tz),
+            language: language.or(preset_lang),
+            exit_country,
+            created_at: now_ms(),
+            last_launched_at: None,
+            running: false,
+        };
+        self.store.insert_environment(&env)?;
+        Ok(env)
+    }
+
+    pub fn add_chrome_env(
+        &self,
+        name: String,
+        group_name: String,
+        browser_app_id: String,
+        user_data_dir: String,
+        proxy_node_id: Option<String>,
+        startup_url: Option<String>,
+        custom_args: Vec<String>,
+    ) -> Result<Environment, String> {
+        if !Path::new(&user_data_dir).is_dir() {
+            return Err(format!("user-data-dir 不存在: {user_data_dir}"));
+        }
+        let env = Environment {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            group_name,
+            note: String::new(),
+            kind: "chrome".to_string(),
+            browser_app_id,
+            user_data_dir,
+            custom_args,
+            startup_url,
+            proxy_node_id,
+            seed: None,
+            screen_width: None,
+            screen_height: None,
+            timezone: None,
+            language: None,
+            exit_country: None,
+            created_at: now_ms(),
+            last_launched_at: None,
+            running: false,
+        };
+        self.store.insert_environment(&env)?;
+        Ok(env)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_environment(
+        &self,
+        id: String,
+        name: String,
+        group_name: String,
+        note: String,
+        browser_app_id: String,
+        custom_args: Vec<String>,
+        startup_url: Option<String>,
+        proxy_node_id: Option<String>,
+    ) -> Result<Environment, String> {
+        let mut env = self
+            .store
+            .get_environment(&id)?
+            .ok_or_else(|| "环境不存在".to_string())?;
+        env.name = name;
+        env.group_name = group_name;
+        env.note = note;
+        env.browser_app_id = browser_app_id;
+        env.custom_args = custom_args;
+        env.startup_url = startup_url;
+        env.proxy_node_id = proxy_node_id;
+        self.store.update_environment(&env)?;
+        env.running = self.is_running(&id);
+        Ok(env)
+    }
+
+    pub fn delete_environment(&self, id: &str, delete_profile: bool) -> Result<(), String> {
+        let env = self
+            .store
+            .get_environment(id)?
+            .ok_or_else(|| "环境不存在".to_string())?;
+        if self.is_running(id) {
+            self.stop_environment(id)?;
+        }
+        self.store.delete_environment(id)?;
+        if delete_profile {
+            let dir = Path::new(&env.user_data_dir);
+            // Safety: never delete shallow/system paths.
+            if dir.components().count() >= 4 && dir.is_dir() {
+                std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn scan_userdata(&self, parent_dir: &str) -> Result<Vec<UserDataCandidate>, String> {
+        let parent = Path::new(parent_dir);
+        if !parent.is_dir() {
+            return Err(format!("目录不存在: {parent_dir}"));
+        }
+        let added: HashSet<String> = self
+            .store
+            .list_environments()?
+            .into_iter()
+            .map(|e| e.user_data_dir)
+            .collect();
+        Ok(importer::scan_userdata(parent, &added))
+    }
+
+    pub fn batch_add_chrome_envs(
+        &self,
+        items: Vec<(String, String)>,
+        browser_app_id: String,
+        custom_args: Vec<String>,
+        proxy_node_ids: Vec<Option<String>>,
+    ) -> Result<Vec<Environment>, String> {
+        let mut out = Vec::new();
+        for (i, (name, dir)) in items.into_iter().enumerate() {
+            let proxy = proxy_node_ids.get(i).cloned().flatten();
+            out.push(self.add_chrome_env(
+                name,
+                String::new(),
+                browser_app_id.clone(),
+                dir,
+                proxy,
+                None,
+                custom_args.clone(),
+            )?);
+        }
+        Ok(out)
+    }
+
+    // ---------- proxy pools ----------
+    pub fn list_proxy_pools(&self) -> Result<Vec<ProxyPool>, String> {
+        self.store.list_proxy_pools()
+    }
+    pub fn create_proxy_pool(
+        &self,
+        name: String,
+        kind: String,
+        subscription_url: Option<String>,
+    ) -> Result<ProxyPool, String> {
+        let pool = ProxyPool {
+            id: uuid::Uuid::new_v4().to_string(),
+            name,
+            kind,
+            subscription_url,
+            updated_at: None,
+        };
+        self.store.insert_proxy_pool(&pool)?;
+        Ok(pool)
+    }
+    pub fn delete_proxy_pool(&self, id: &str) -> Result<(), String> {
+        let node_ids = self.store.delete_proxy_pool(id)?;
+        for nid in node_ids {
+            self.secrets.delete(&secrets::node_password_key(&nid));
+            self.secrets.delete(&secrets::node_raw_uri_key(&nid));
+        }
+        Ok(())
+    }
+    pub fn list_proxy_nodes(&self, pool_id: Option<String>) -> Result<Vec<ProxyNode>, String> {
+        self.store.list_proxy_nodes(pool_id.as_deref())
+    }
+
+    fn insert_parsed_node(&self, pool_id: &str, parsed: &ParsedNode) -> Result<ProxyNode, String> {
+        let node = ProxyNode {
+            id: uuid::Uuid::new_v4().to_string(),
+            pool_id: pool_id.to_string(),
+            name: parsed.name.clone(),
+            protocol: parsed.protocol.clone(),
+            host: parsed.host.clone(),
+            port: parsed.port,
+            username: parsed.username.clone(),
+            country: parsed.country.clone(),
+            last_exit_ip: None,
+            last_latency_ms: None,
+            last_checked_at: None,
+            last_check_ok: None,
+            bound_env_ids: vec![],
+        };
+        self.store.insert_proxy_node(&node)?;
+        if let Some(pw) = &parsed.password {
+            self.secrets
+                .set(&secrets::node_password_key(&node.id), pw)?;
+        }
+        if let Some(uri) = &parsed.raw_uri {
+            self.secrets
+                .set(&secrets::node_raw_uri_key(&node.id), uri)?;
+        }
+        Ok(node)
+    }
+
+    pub fn add_manual_nodes(&self, pool_id: &str, lines: String) -> Result<Vec<ProxyNode>, String> {
+        if self.store.get_proxy_pool(pool_id)?.is_none() {
+            return Err("代理池不存在".to_string());
+        }
+        let mut out = Vec::new();
+        for line in lines.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let parsed = subscription::parse_manual_line(line)
+                .ok_or_else(|| format!("无法解析代理行: {line}"))?;
+            out.push(self.insert_parsed_node(pool_id, &parsed)?);
+        }
+        Ok(out)
+    }
+
+    pub fn refresh_subscription(&self, pool_id: &str) -> Result<Vec<ProxyNode>, String> {
+        let pool = self
+            .store
+            .get_proxy_pool(pool_id)?
+            .ok_or_else(|| "代理池不存在".to_string())?;
+        let url = pool
+            .subscription_url
+            .clone()
+            .ok_or_else(|| "该代理池没有订阅 URL".to_string())?;
+        let parsed_nodes = self
+            .runtime
+            .block_on(subscription::fetch_subscription(&url))?;
+        if parsed_nodes.is_empty() {
+            return Err("订阅内容中没有可解析的节点".to_string());
+        }
+        // Reconcile: match existing by protocol+host+port to keep bindings.
+        let existing = self.store.list_proxy_nodes(Some(pool_id))?;
+        let mut matched_ids: HashSet<String> = HashSet::new();
+        for parsed in &parsed_nodes {
+            let found = existing.iter().find(|n| {
+                !matched_ids.contains(&n.id)
+                    && n.protocol == parsed.protocol
+                    && n.host == parsed.host
+                    && n.port == parsed.port
+            });
+            match found {
+                Some(node) => {
+                    matched_ids.insert(node.id.clone());
+                    self.store.update_node_name_country(
+                        &node.id,
+                        &parsed.name,
+                        parsed.country.as_deref(),
+                    );
+                    if let Some(uri) = &parsed.raw_uri {
+                        self.secrets
+                            .set(&secrets::node_raw_uri_key(&node.id), uri)?;
+                    }
+                    if let Some(pw) = &parsed.password {
+                        self.secrets
+                            .set(&secrets::node_password_key(&node.id), pw)?;
+                    }
+                }
+                None => {
+                    let node = self.insert_parsed_node(pool_id, parsed)?;
+                    matched_ids.insert(node.id);
+                }
+            }
+        }
+        // Remove vanished nodes unless bound (bound ones are marked failed).
+        for node in &existing {
+            if !matched_ids.contains(&node.id) {
+                if node.bound_env_ids.is_empty() {
+                    self.store.delete_proxy_node(&node.id)?;
+                    self.secrets.delete(&secrets::node_password_key(&node.id));
+                    self.secrets.delete(&secrets::node_raw_uri_key(&node.id));
+                } else {
+                    self.store
+                        .update_node_check(&node.id, None, None, None, false);
+                }
+            }
+        }
+        self.store.touch_pool(pool_id);
+        self.store.list_proxy_nodes(Some(pool_id))
+    }
+
+    pub fn delete_proxy_node(&self, id: &str) -> Result<(), String> {
+        self.store.delete_proxy_node(id)?;
+        self.secrets.delete(&secrets::node_password_key(id));
+        self.secrets.delete(&secrets::node_raw_uri_key(id));
+        Ok(())
+    }
+
+    pub fn check_proxy_node(&self, id: &str) -> Result<ProxyNode, String> {
+        let node = self
+            .store
+            .get_proxy_node(id)?
+            .ok_or_else(|| "节点不存在".to_string())?;
+        let settings = self.get_settings();
+        let result = self.runtime.block_on(async {
+            let (endpoint, _bridge, _singbox) = self.start_proxy_for_node(&node).await?;
+            checker::check_exit(&endpoint.scheme, endpoint.port, &settings.exit_check_url).await
+        });
+        match result {
+            Ok(r) => {
+                self.store.update_node_check(
+                    id,
+                    r.exit_ip.as_deref(),
+                    r.country.as_deref(),
+                    Some(r.latency_ms),
+                    r.exit_ip.is_some(),
+                );
+            }
+            Err(_) => {
+                self.store.update_node_check(id, None, None, None, false);
+            }
+        }
+        self.store
+            .get_proxy_node(id)?
+            .ok_or_else(|| "节点不存在".to_string())
+    }
+}
