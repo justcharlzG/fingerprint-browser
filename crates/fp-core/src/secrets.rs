@@ -3,6 +3,7 @@
 //! Non-macOS: local JSON file fallback — DEVELOPMENT ONLY, not secure.
 
 use std::collections::HashMap;
+#[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
 use std::sync::Mutex;
 

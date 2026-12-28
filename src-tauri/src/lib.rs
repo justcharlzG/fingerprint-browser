@@ -5,7 +5,7 @@ use tauri::{Manager, State};
 
 type Core<'a> = State<'a, Mutex<AppCore>>;
 
-fn lock<'a>(state: &Core<'a>) -> std::sync::MutexGuard<'a, AppCore> {
+fn lock<'a>(state: &'a Core<'a>) -> std::sync::MutexGuard<'a, AppCore> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
