@@ -1,5 +1,20 @@
 use serde::{Deserialize, Serialize};
 
+/// Fixed ids for the two global browser apps configured in Settings.
+/// Environments reference these ids, so changing the global path in
+/// Settings makes every existing environment follow the new path.
+pub const GLOBAL_FINGERPRINT_APP_ID: &str = "global-fingerprint";
+pub const GLOBAL_CHROME_APP_ID: &str = "global-chrome";
+pub const DEFAULT_FINGERPRINT_APP_PATH: &str = "/Applications/Chromium.app";
+pub const DEFAULT_CHROME_APP_PATH: &str = "/Applications/Google Chrome.app";
+
+fn default_fingerprint_app_path() -> Option<String> {
+    Some(DEFAULT_FINGERPRINT_APP_PATH.to_string())
+}
+fn default_chrome_app_path() -> Option<String> {
+    Some(DEFAULT_CHROME_APP_PATH.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserApp {
@@ -76,6 +91,12 @@ pub struct Settings {
     pub exit_check_enabled: bool,
     pub allow_direct_launch: bool,
     pub singbox_path: Option<String>,
+    /// Global fingerprint kernel (Chromium.app), configured once in Settings.
+    #[serde(default = "default_fingerprint_app_path")]
+    pub fingerprint_app_path: Option<String>,
+    /// Global Google Chrome.app, configured once in Settings.
+    #[serde(default = "default_chrome_app_path")]
+    pub chrome_app_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

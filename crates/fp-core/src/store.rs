@@ -153,6 +153,16 @@ impl Store {
         .map_err(|e| e.to_string())?;
         Ok(())
     }
+    pub fn upsert_browser_app(&self, a: &BrowserApp) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO browser_apps(id,name,app_path,executable_path,kind,version,sha256) VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET name=?2, app_path=?3, executable_path=?4, kind=?5, version=?6, sha256=?7",
+            params![a.id, a.name, a.app_path, a.executable_path, a.kind, a.version, a.sha256],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
     pub fn update_browser_app_sha(&self, id: &str, sha: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

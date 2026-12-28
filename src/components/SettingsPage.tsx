@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { errText, pickApp } from "../lib";
-import type { BrowserApp, BrowserAppKind, Settings } from "../types";
+import {
+  DEFAULT_CHROME_APP_PATH, DEFAULT_FINGERPRINT_APP_PATH,
+  GLOBAL_CHROME_APP_ID, GLOBAL_FINGERPRINT_APP_ID,
+  type BrowserApp, type BrowserAppKind, type Settings,
+} from "../types";
 import { Empty, Field, Modal, type Notify } from "./ui";
 
 interface Props {
@@ -18,6 +22,9 @@ const KIND_LABEL: Record<BrowserAppKind, string> = {
   other: "其他",
 };
 
+const isGlobalApp = (a: BrowserApp) =>
+  a.id === GLOBAL_FINGERPRINT_APP_ID || a.id === GLOBAL_CHROME_APP_ID;
+
 export default function SettingsPage(props: Props) {
   const { apps, settings, reload, notify } = props;
   const [adding, setAdding] = useState(false);
@@ -27,6 +34,9 @@ export default function SettingsPage(props: Props) {
   useEffect(() => {
     if (settings) setForm({ ...settings });
   }, [settings]);
+
+  const fpApp = apps.find((a) => a.id === GLOBAL_FINGERPRINT_APP_ID) ?? null;
+  const chromeApp = apps.find((a) => a.id === GLOBAL_CHROME_APP_ID) ?? null;
 
   async function act(fn: () => Promise<unknown>, okText?: string) {
     setBusy(true);
@@ -51,29 +61,133 @@ export default function SettingsPage(props: Props) {
         defaultStartupUrl: form.defaultStartupUrl?.trim() || null,
         singboxPath: form.singboxPath?.trim() || null,
         exitCheckUrl: form.exitCheckUrl.trim(),
+        fingerprintAppPath: form.fingerprintAppPath?.trim() || null,
+        chromeAppPath: form.chromeAppPath?.trim() || null,
       }),
-      "设置已保存",
+      "设置已保存，全局浏览器已生效",
+    );
+  }
+
+  async function detectGlobals() {
+    setBusy(true);
+    try {
+      const found = await api.detectBrowserApps();
+      const fp = found.find((a) => a.id === GLOBAL_FINGERPRINT_APP_ID);
+      const chrome = found.find((a) => a.id === GLOBAL_CHROME_APP_ID);
+      setForm((prev) =>
+        prev
+          ? {
+              ...prev,
+              fingerprintAppPath: fp?.appPath ?? prev.fingerprintAppPath ?? DEFAULT_FINGERPRINT_APP_PATH,
+              chromeAppPath: chrome?.appPath ?? prev.chromeAppPath ?? DEFAULT_CHROME_APP_PATH,
+            }
+          : prev,
+      );
+      await reload();
+      const parts = [
+        fp ? `Chromium.app ✓` : "Chromium.app 未找到",
+        chrome ? "Google Chrome.app ✓" : "Google Chrome.app 未找到",
+      ];
+      notify(fp && chrome ? "ok" : "err", `自动检测：${parts.join(" · ")}`);
+    } catch (e) {
+      notify("err", errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function chooseGlobalPath(field: "fingerprintAppPath" | "chromeAppPath", title: string) {
+    const picked = await pickApp(title);
+    if (picked && form) setForm({ ...form, [field]: picked });
+    else if (!picked) notify("err", "未选择应用（浏览器预览环境请手动填写路径）");
+  }
+
+  function globalStatus(app: BrowserApp | null, formPath: string | null | undefined) {
+    if (!app)
+      return <span className="warn">未就绪：路径不存在或尚未保存，创建环境时会提示先来这里填写</span>;
+    const dirty = (formPath?.trim() || null) !== app.appPath;
+    return (
+      <span>
+        已注册 · 版本 {app.version ?? "未知"}
+        {app.kind === "fingerprint" &&
+          (app.sha256 ? (
+            <span className="ok-text" title={app.sha256}> · 哈希已锁定 {app.sha256.slice(0, 12)}…</span>
+          ) : (
+            <span className="warn"> · 哈希未记录</span>
+          ))}
+        {dirty && <span className="warn"> · 路径已修改，保存后生效</span>}
+      </span>
     );
   }
 
   return (
     <div>
       <div className="toolbar">
-        <strong>浏览器应用</strong>
-        <span className="muted">指纹内核锁定 148.0.7778.215 并校验哈希，哈希变化将阻止启动</span>
+        <strong>全局浏览器</strong>
+        <span className="muted">
+          在这里统一设置一次：指纹环境用 Chromium.app，Chrome 环境用 Google Chrome.app，
+          创建环境时不再选路径；改路径后已有环境自动跟随
+        </span>
         <span className="toolbar-spacer" />
-        <button className="btn" disabled={busy}
-          onClick={() => act(async () => {
-            const found = await api.detectBrowserApps();
-            notify("ok", `自动检测完成，共注册 ${found.length} 个浏览器应用`);
-          })}>
+        <button className="btn" disabled={busy} onClick={detectGlobals}>
           自动检测
         </button>
-        <button className="btn btn-primary" onClick={() => setAdding(true)}>＋ 手动添加</button>
+      </div>
+
+      {form ? (
+        <section className="card">
+          <Field
+            label="指纹内核 Chromium.app"
+            hint="fingerprint-chromium 内核，锁定 148.0.7778.215 并校验哈希，哈希变化将阻止启动"
+          >
+            <div className="row">
+              <input
+                className="mono grow"
+                value={form.fingerprintAppPath ?? ""}
+                onChange={(e) => setForm({ ...form, fingerprintAppPath: e.target.value })}
+                placeholder={DEFAULT_FINGERPRINT_APP_PATH}
+              />
+              <button className="btn" disabled={busy}
+                onClick={() => chooseGlobalPath("fingerprintAppPath", "选择指纹内核 Chromium.app")}>
+                选择…
+              </button>
+            </div>
+            <span className="field-hint">{globalStatus(fpApp, form.fingerprintAppPath)}</span>
+          </Field>
+          <Field label="Google Chrome.app" hint="已有 Chrome userdata 环境使用">
+            <div className="row">
+              <input
+                className="mono grow"
+                value={form.chromeAppPath ?? ""}
+                onChange={(e) => setForm({ ...form, chromeAppPath: e.target.value })}
+                placeholder={DEFAULT_CHROME_APP_PATH}
+              />
+              <button className="btn" disabled={busy}
+                onClick={() => chooseGlobalPath("chromeAppPath", "选择 Google Chrome.app")}>
+                选择…
+              </button>
+            </div>
+            <span className="field-hint">{globalStatus(chromeApp, form.chromeAppPath)}</span>
+          </Field>
+          <div className="row" style={{ marginTop: 12 }}>
+            <button className="btn btn-primary" disabled={busy} onClick={saveSettings}>
+              保存全局浏览器设置
+            </button>
+          </div>
+        </section>
+      ) : (
+        <Empty text="设置加载中…" />
+      )}
+
+      <div className="toolbar" style={{ marginTop: 24 }}>
+        <strong>已注册浏览器应用</strong>
+        <span className="muted">全局浏览器由上方路径自动注册；其他浏览器可手动添加备用</span>
+        <span className="toolbar-spacer" />
+        <button className="btn" onClick={() => setAdding(true)}>＋ 手动添加其他浏览器</button>
       </div>
 
       {apps.length === 0 ? (
-        <Empty text="还没有浏览器应用。点「自动检测」扫描 /Applications，或手动添加 Chromium.app / Google Chrome.app。" />
+        <Empty text="还没有已注册的浏览器应用。在上方填写 Chromium.app / Google Chrome.app 路径并保存，或点「自动检测」。" />
       ) : (
         <table className="table">
           <thead>
@@ -82,7 +196,10 @@ export default function SettingsPage(props: Props) {
           <tbody>
             {apps.map((a) => (
               <tr key={a.id}>
-                <td><strong>{a.name}</strong></td>
+                <td>
+                  <strong>{a.name}</strong>
+                  {isGlobalApp(a) && <span className="badge badge-fp" style={{ marginLeft: 6 }}>全局</span>}
+                </td>
                 <td><span className={`badge ${a.kind === "fingerprint" ? "badge-fp" : "badge-chrome"}`}>{KIND_LABEL[a.kind]}</span></td>
                 <td className="mono small">{a.appPath}</td>
                 <td>{a.version ?? "—"}</td>
@@ -98,13 +215,17 @@ export default function SettingsPage(props: Props) {
                   )}
                 </td>
                 <td>
-                  <button className="btn btn-sm btn-danger" disabled={busy}
-                    onClick={() => {
-                      if (window.confirm(`删除浏览器应用「${a.name}」的注册？已用它的环境将无法启动。`))
-                        act(() => api.deleteBrowserApp(a.id), "已删除");
-                    }}>
-                    删除
-                  </button>
+                  {isGlobalApp(a) ? (
+                    <span className="muted small">上方修改路径</span>
+                  ) : (
+                    <button className="btn btn-sm btn-danger" disabled={busy}
+                      onClick={() => {
+                        if (window.confirm(`删除浏览器应用「${a.name}」的注册？已用它的环境将无法启动。`))
+                          act(() => api.deleteBrowserApp(a.id), "已删除");
+                      }}>
+                      删除
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -192,11 +313,11 @@ function AddApp(props: Props & { onClose: () => void }) {
   }
 
   return (
-    <Modal title="手动添加浏览器应用" onClose={onClose}>
+    <Modal title="手动添加其他浏览器应用" onClose={onClose}>
       <Field label=".app 路径 *">
         <div className="row">
           <input className="mono grow" value={appPath} onChange={(e) => setAppPath(e.target.value)}
-            placeholder="/Applications/Chromium.app" />
+            placeholder="/Applications/Brave Browser.app" />
           <button className="btn" onClick={choose}>选择…</button>
         </div>
       </Field>

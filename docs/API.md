@@ -23,7 +23,9 @@ interface ProxyNode { id:string; poolId:string; name:string; protocol:string;
   lastCheckOk:boolean|null; boundEnvIds:string[] }
 interface Settings { dataDir:string; defaultStartupUrl:string|null;
   exitCheckUrl:string; exitCheckEnabled:boolean; allowDirectLaunch:boolean;
-  singboxPath:string|null }
+  singboxPath:string|null;
+  fingerprintAppPath:string|null;  // 全局指纹内核，默认 /Applications/Chromium.app
+  chromeAppPath:string|null }      // 全局 Chrome，默认 /Applications/Google Chrome.app
 interface UserDataCandidate { path:string; name:string; profileCount:number;
   sizeBytes:number; alreadyAdded:boolean }
 interface SyncStatus { active:boolean; masterId:string|null; followerIds:string[];
@@ -34,19 +36,31 @@ interface SyncStatus { active:boolean; masterId:string|null; followerIds:string[
 
 环境：
 - `list_environments() -> Environment[]`
-- `create_fingerprint_env({name, groupName, browserAppId, proxyNodeId, exitCountry, timezone, language, screenWidth, screenHeight, startupUrl, customArgs}) -> Environment`
-- `add_chrome_env({name, groupName, browserAppId, userDataDir, proxyNodeId, startupUrl, customArgs}) -> Environment`
-- `update_environment({id, name, groupName, note, browserAppId, customArgs, startupUrl, proxyNodeId}) -> Environment`
+- `create_fingerprint_env({name, groupName, browserAppId?, proxyNodeId, exitCountry, timezone, language, screenWidth, screenHeight, startupUrl, customArgs}) -> Environment`
+- `add_chrome_env({name, groupName, browserAppId?, userDataDir, proxyNodeId, startupUrl, customArgs}) -> Environment`
+- `update_environment({id, name, groupName, note, browserAppId?, customArgs, startupUrl, proxyNodeId}) -> Environment`（browserAppId 省略 = 不改）
+
+`browserAppId` 可选：省略时自动用设置页的全局浏览器（指纹环境 →
+固定 id `global-fingerprint`，Chrome 环境 → `global-chrome`）；
+全局路径不存在/未设置时报错并提示去设置页「全局浏览器」填写。
 - `delete_environment({id, deleteProfile}) -> void`
 - `launch_environment({id}) -> void` / `stop_environment({id}) -> void`
 - `scan_userdata({parentDir}) -> UserDataCandidate[]`
-- `batch_add_chrome_envs({items:{name,userDataDir}[], browserAppId, customArgs, proxyNodeIds:(string|null)[]}) -> Environment[]`
+- `batch_add_chrome_envs({items:{name,userDataDir}[], browserAppId?, customArgs, proxyNodeIds:(string|null)[]}) -> Environment[]`
 
 浏览器应用：
-- `list_browser_apps() -> BrowserApp[]`
-- `detect_browser_apps() -> BrowserApp[]`（扫描 /Applications 常见浏览器并注册）
-- `add_browser_app({appPath, name, kind}) -> BrowserApp`
-- `delete_browser_app({id}) -> void`
+- `list_browser_apps() -> BrowserApp[]`（全局应用未注册且路径存在时自动补注册）
+- `detect_browser_apps() -> BrowserApp[]`（检测两个全局默认路径
+  /Applications/Chromium.app 与 /Applications/Google Chrome.app，
+  存在则填入设置并注册）
+- `add_browser_app({appPath, name, kind}) -> BrowserApp`（手动添加其他浏览器）
+- `delete_browser_app({id}) -> void`（全局应用 global-fingerprint /
+  global-chrome 不可删除，只能在设置页改路径）
+
+全局浏览器：`update_settings` 保存后按 `fingerprintAppPath` /
+`chromeAppPath` 以固定 id 注册/更新 `browser_apps`（指纹内核记录
+sha256，路径未变时保留已锁定哈希）；路径不存在时跳过注册但保存
+本身成功。环境引用固定 id，改全局路径后已有环境自动跟随。
 
 代理池：
 - `list_proxy_pools() -> ProxyPool[]`

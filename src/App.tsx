@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauri } from "./api";
 import { errText } from "./lib";
-import type {
-  BrowserApp, Environment, ProxyNode, ProxyPool, Settings, SyncStatus,
+import {
+  GLOBAL_FINGERPRINT_APP_ID,
+  type BrowserApp, type Environment, type ProxyNode, type ProxyPool,
+  type Settings, type SyncStatus,
 } from "./types";
 import EnvironmentsPage from "./components/EnvironmentsPage";
 import ProxyPoolPage from "./components/ProxyPoolPage";
@@ -64,7 +66,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const fpApp = apps.find((a) => a.kind === "fingerprint");
+  const fpApp = apps.find((a) => a.id === GLOBAL_FINGERPRINT_APP_ID) ?? apps.find((a) => a.kind === "fingerprint");
   const runningCount = envs.filter((e) => e.running).length;
 
   return (

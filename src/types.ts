@@ -67,7 +67,17 @@ export interface Settings {
   exitCheckEnabled: boolean;
   allowDirectLaunch: boolean;
   singboxPath: string | null;
+  /** 全局指纹内核 Chromium.app 路径（设置页统一配置） */
+  fingerprintAppPath: string | null;
+  /** 全局 Google Chrome.app 路径（设置页统一配置） */
+  chromeAppPath: string | null;
 }
+
+/** 全局浏览器固定 id：环境引用它，改设置路径后已有环境自动跟随 */
+export const GLOBAL_FINGERPRINT_APP_ID = "global-fingerprint";
+export const GLOBAL_CHROME_APP_ID = "global-chrome";
+export const DEFAULT_FINGERPRINT_APP_PATH = "/Applications/Chromium.app";
+export const DEFAULT_CHROME_APP_PATH = "/Applications/Google Chrome.app";
 
 export interface UserDataCandidate {
   path: string;

@@ -50,10 +50,14 @@ impl AppCore {
 
     // ---------- settings ----------
     pub fn get_settings(&self) -> Settings {
-        match self.store.get_kv("settings") {
+        let settings = match self.store.get_kv("settings") {
             Some(s) => serde_json::from_str(&s).unwrap_or_else(|_| self.default_settings()),
             None => self.default_settings(),
-        }
+        };
+        // Lazily (re)register the global browser apps when missing or when
+        // the configured path changed; no-op when already in sync.
+        self.ensure_global_apps(&settings);
+        settings
     }
     fn default_settings(&self) -> Settings {
         Settings {
@@ -63,6 +67,8 @@ impl AppCore {
             exit_check_enabled: true,
             allow_direct_launch: false,
             singbox_path: None,
+            fingerprint_app_path: Some(DEFAULT_FINGERPRINT_APP_PATH.to_string()),
+            chrome_app_path: Some(DEFAULT_CHROME_APP_PATH.to_string()),
         }
     }
     pub fn update_settings(&self, settings: Settings) -> Result<Settings, String> {
@@ -71,11 +77,110 @@ impl AppCore {
             "settings",
             &serde_json::to_string(&settings).map_err(|e| e.to_string())?,
         )?;
+        // Register/update the global browser apps from the new paths.
+        // A missing/invalid path never fails saving the settings themselves.
+        self.register_global_apps(&settings);
         Ok(settings)
+    }
+
+    /// Register one global browser app under its fixed id. Skips silently
+    /// when the path is unset or does not exist. When the path is unchanged
+    /// the previously pinned fingerprint-kernel hash is preserved, so merely
+    /// re-saving settings cannot silently accept a replaced kernel binary.
+    fn register_global_app(&self, id: &str, name: &str, kind: &str, app_path: Option<&str>) {
+        let Some(app_path) = app_path.map(str::trim).filter(|p| !p.is_empty()) else {
+            return;
+        };
+        if !Path::new(app_path).exists() {
+            return;
+        }
+        let existing = self.store.get_browser_app(id).ok().flatten();
+        if let Some(existing) = &existing {
+            if existing.app_path == app_path {
+                return; // already in sync (also avoids re-hashing the kernel)
+            }
+        }
+        let Ok((executable_path, version)) = Self::resolve_app(app_path) else {
+            return;
+        };
+        let sha256 = if kind == "fingerprint" {
+            singbox::sha256_file(Path::new(&executable_path)).ok()
+        } else {
+            None
+        };
+        let app = BrowserApp {
+            id: id.to_string(),
+            name: name.to_string(),
+            app_path: app_path.to_string(),
+            executable_path,
+            kind: kind.to_string(),
+            version,
+            sha256,
+        };
+        let _ = self.store.upsert_browser_app(&app);
+    }
+
+    fn register_global_apps(&self, settings: &Settings) {
+        self.register_global_app(
+            GLOBAL_FINGERPRINT_APP_ID,
+            "Chromium（指纹内核）",
+            "fingerprint",
+            settings.fingerprint_app_path.as_deref(),
+        );
+        self.register_global_app(
+            GLOBAL_CHROME_APP_ID,
+            "Google Chrome",
+            "chrome",
+            settings.chrome_app_path.as_deref(),
+        );
+    }
+
+    fn ensure_global_apps(&self, settings: &Settings) {
+        self.register_global_apps(settings);
+    }
+
+    /// Resolve the browser app for a new environment: an explicitly given
+    /// id wins; otherwise fall back to the global app for the env kind.
+    fn resolve_env_browser_app_id(
+        &self,
+        env_kind: &str,
+        browser_app_id: Option<String>,
+    ) -> Result<String, String> {
+        if let Some(id) = browser_app_id.filter(|id| !id.trim().is_empty()) {
+            if self.store.get_browser_app(&id)?.is_none() {
+                return Err(format!("浏览器应用不存在: {id}"));
+            }
+            return Ok(id);
+        }
+        let settings = self.get_settings();
+        let (global_id, label, path) = if env_kind == "fingerprint" {
+            (
+                GLOBAL_FINGERPRINT_APP_ID,
+                "指纹内核 Chromium.app",
+                settings.fingerprint_app_path.clone(),
+            )
+        } else {
+            (
+                GLOBAL_CHROME_APP_ID,
+                "Google Chrome.app",
+                settings.chrome_app_path.clone(),
+            )
+        };
+        match self.store.get_browser_app(global_id)? {
+            Some(app) if Path::new(&app.executable_path).exists() => Ok(global_id.to_string()),
+            _ => Err(format!(
+                "全局浏览器未就绪：{label} 路径{}不存在或未设置，请先在设置页「全局浏览器」中填写正确路径",
+                path.as_deref()
+                    .map(|p| format!("（{p}）"))
+                    .unwrap_or_default()
+            )),
+        }
     }
 
     // ---------- browser apps ----------
     pub fn list_browser_apps(&self) -> Result<Vec<BrowserApp>, String> {
+        let settings = self.get_settings();
+        self.ensure_global_apps(&settings);
         self.store.list_browser_apps()
     }
 
@@ -149,33 +254,47 @@ impl AppCore {
         Ok(app)
     }
 
+    /// Detect the two global browsers: fill any unset global path from the
+    /// default location when it exists there, then (re)register both.
     pub fn detect_browser_apps(&self) -> Result<Vec<BrowserApp>, String> {
-        const CANDIDATES: &[(&str, &str, &str)] = &[
-            ("/Applications/Google Chrome.app", "Google Chrome", "chrome"),
-            ("/Applications/Chromium.app", "Chromium", "chromium"),
-            (
-                "/Applications/Brave Browser.app",
-                "Brave Browser",
-                "chromium",
-            ),
-            (
-                "/Applications/Microsoft Edge.app",
-                "Microsoft Edge",
-                "chromium",
-            ),
-            ("/Applications/Arc.app", "Arc", "chromium"),
-            ("/Applications/Vivaldi.app", "Vivaldi", "chromium"),
-            ("/Applications/Opera.app", "Opera", "chromium"),
-        ];
-        for (path, name, kind) in CANDIDATES {
-            if Path::new(path).exists() {
-                let _ = self.add_browser_app(path.to_string(), name.to_string(), kind.to_string());
-            }
+        let mut settings = self.get_settings();
+        let mut changed = false;
+        if settings
+            .fingerprint_app_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && Path::new(p).exists())
+            .is_none()
+            && Path::new(DEFAULT_FINGERPRINT_APP_PATH).exists()
+        {
+            settings.fingerprint_app_path = Some(DEFAULT_FINGERPRINT_APP_PATH.to_string());
+            changed = true;
         }
-        self.list_browser_apps()
+        if settings
+            .chrome_app_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && Path::new(p).exists())
+            .is_none()
+            && Path::new(DEFAULT_CHROME_APP_PATH).exists()
+        {
+            settings.chrome_app_path = Some(DEFAULT_CHROME_APP_PATH.to_string());
+            changed = true;
+        }
+        if changed {
+            self.store.set_kv(
+                "settings",
+                &serde_json::to_string(&settings).map_err(|e| e.to_string())?,
+            )?;
+        }
+        self.register_global_apps(&settings);
+        self.store.list_browser_apps()
     }
 
     pub fn delete_browser_app(&self, id: &str) -> Result<(), String> {
+        if id == GLOBAL_FINGERPRINT_APP_ID || id == GLOBAL_CHROME_APP_ID {
+            return Err("全局浏览器不能删除，请在设置页「全局浏览器」中修改其路径".to_string());
+        }
         self.store.delete_browser_app(id)
     }
 
@@ -195,7 +314,7 @@ impl AppCore {
         &self,
         name: String,
         group_name: String,
-        browser_app_id: String,
+        browser_app_id: Option<String>,
         proxy_node_id: Option<String>,
         exit_country: Option<String>,
         timezone: Option<String>,
@@ -205,6 +324,7 @@ impl AppCore {
         startup_url: Option<String>,
         custom_args: Vec<String>,
     ) -> Result<Environment, String> {
+        let browser_app_id = self.resolve_env_browser_app_id("fingerprint", browser_app_id)?;
         let id = uuid::Uuid::new_v4().to_string();
         let seed = fingerprint::random_seed();
         let (sw, sh) = fingerprint::screen_for_seed(seed);
@@ -248,7 +368,7 @@ impl AppCore {
         &self,
         name: String,
         group_name: String,
-        browser_app_id: String,
+        browser_app_id: Option<String>,
         user_data_dir: String,
         proxy_node_id: Option<String>,
         startup_url: Option<String>,
@@ -257,6 +377,7 @@ impl AppCore {
         if !Path::new(&user_data_dir).is_dir() {
             return Err(format!("user-data-dir 不存在: {user_data_dir}"));
         }
+        let browser_app_id = self.resolve_env_browser_app_id("chrome", browser_app_id)?;
         let env = Environment {
             id: uuid::Uuid::new_v4().to_string(),
             name,
@@ -289,7 +410,7 @@ impl AppCore {
         name: String,
         group_name: String,
         note: String,
-        browser_app_id: String,
+        browser_app_id: Option<String>,
         custom_args: Vec<String>,
         startup_url: Option<String>,
         proxy_node_id: Option<String>,
@@ -301,7 +422,14 @@ impl AppCore {
         env.name = name;
         env.group_name = group_name;
         env.note = note;
-        env.browser_app_id = browser_app_id;
+        // None = keep the environment's current browser app (the edit form
+        // no longer offers a picker; global-path changes flow via fixed id).
+        if let Some(browser_app_id) = browser_app_id.filter(|id| !id.trim().is_empty()) {
+            if self.store.get_browser_app(&browser_app_id)?.is_none() {
+                return Err(format!("浏览器应用不存在: {browser_app_id}"));
+            }
+            env.browser_app_id = browser_app_id;
+        }
         env.custom_args = custom_args;
         env.startup_url = startup_url;
         env.proxy_node_id = proxy_node_id;
@@ -346,17 +474,20 @@ impl AppCore {
     pub fn batch_add_chrome_envs(
         &self,
         items: Vec<(String, String)>,
-        browser_app_id: String,
+        browser_app_id: Option<String>,
         custom_args: Vec<String>,
         proxy_node_ids: Vec<Option<String>>,
     ) -> Result<Vec<Environment>, String> {
+        // Resolve once up front so a missing global Chrome fails the whole
+        // batch before anything is created.
+        let browser_app_id = self.resolve_env_browser_app_id("chrome", browser_app_id)?;
         let mut out = Vec::new();
         for (i, (name, dir)) in items.into_iter().enumerate() {
             let proxy = proxy_node_ids.get(i).cloned().flatten();
             out.push(self.add_chrome_env(
                 name,
                 String::new(),
-                browser_app_id.clone(),
+                Some(browser_app_id.clone()),
                 dir,
                 proxy,
                 None,
@@ -542,5 +673,140 @@ impl AppCore {
         self.store
             .get_proxy_node(id)?
             .ok_or_else(|| "节点不存在".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fp-core-test-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fake_app(parent: &Path, app_name: &str, exe_name: &str) -> String {
+        let app = parent.join(app_name);
+        let macos = app.join("Contents").join("MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(macos.join(exe_name), b"fake-binary").unwrap();
+        std::fs::write(
+            app.join("Contents").join("Info.plist"),
+            "<plist><dict><key>CFBundleShortVersionString</key><string>148.0.7778.215</string></dict></plist>",
+        )
+        .unwrap();
+        app.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn old_settings_json_gets_global_defaults() {
+        let old = r#"{"dataDir":"/tmp/x","defaultStartupUrl":null,"exitCheckUrl":"https://example.com","exitCheckEnabled":true,"allowDirectLaunch":false,"singboxPath":null}"#;
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            settings.fingerprint_app_path.as_deref(),
+            Some(DEFAULT_FINGERPRINT_APP_PATH)
+        );
+        assert_eq!(
+            settings.chrome_app_path.as_deref(),
+            Some(DEFAULT_CHROME_APP_PATH)
+        );
+    }
+
+    #[test]
+    fn global_apps_register_and_envs_follow_path_change() {
+        let root = temp_dir("global");
+        let core = AppCore::new(root.join("data")).unwrap();
+        let fp_app = fake_app(&root, "Chromium.app", "Chromium");
+        let chrome_app = fake_app(&root, "Google Chrome.app", "Google Chrome");
+
+        // Missing global path: saving settings still succeeds, creating an
+        // env without a browserAppId fails with a Settings hint.
+        let mut settings = core.get_settings();
+        settings.fingerprint_app_path = Some("/nonexistent/Chromium.app".to_string());
+        settings.chrome_app_path = Some(chrome_app.clone());
+        core.update_settings(settings.clone()).unwrap();
+        let err = core
+            .create_fingerprint_env(
+                "a".into(),
+                String::new(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+            )
+            .unwrap_err();
+        assert!(err.contains("设置页"), "unexpected error: {err}");
+
+        // Point settings at the fake apps: both globals register, the
+        // fingerprint one with a pinned hash.
+        settings.fingerprint_app_path = Some(fp_app.clone());
+        core.update_settings(settings.clone()).unwrap();
+        let apps = core.list_browser_apps().unwrap();
+        let fp = apps
+            .iter()
+            .find(|a| a.id == GLOBAL_FINGERPRINT_APP_ID)
+            .expect("global fingerprint app registered");
+        assert_eq!(fp.app_path, fp_app);
+        assert!(fp.sha256.is_some());
+        assert!(apps.iter().any(|a| a.id == GLOBAL_CHROME_APP_ID));
+
+        // Creating envs without browserAppId uses the global fixed ids.
+        let env = core
+            .create_fingerprint_env(
+                "a".into(),
+                String::new(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                vec![],
+            )
+            .unwrap();
+        assert_eq!(env.browser_app_id, GLOBAL_FINGERPRINT_APP_ID);
+        let userdata = root.join("userdata");
+        std::fs::create_dir_all(&userdata).unwrap();
+        let chrome_env = core
+            .add_chrome_env(
+                "c".into(),
+                String::new(),
+                None,
+                userdata.to_string_lossy().to_string(),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap();
+        assert_eq!(chrome_env.browser_app_id, GLOBAL_CHROME_APP_ID);
+
+        // Changing the global path re-registers under the same fixed id, so
+        // the existing environment follows without being edited.
+        let fp_app2 = fake_app(&root.join("elsewhere"), "Chromium.app", "Chromium");
+        settings.fingerprint_app_path = Some(fp_app2.clone());
+        core.update_settings(settings).unwrap();
+        let apps = core.list_browser_apps().unwrap();
+        let fp = apps
+            .iter()
+            .find(|a| a.id == GLOBAL_FINGERPRINT_APP_ID)
+            .unwrap();
+        assert_eq!(fp.app_path, fp_app2);
+        let envs = core.list_environments().unwrap();
+        assert_eq!(
+            envs.iter().find(|e| e.id == env.id).unwrap().browser_app_id,
+            GLOBAL_FINGERPRINT_APP_ID
+        );
+
+        // Global apps cannot be deleted.
+        assert!(core.delete_browser_app(GLOBAL_FINGERPRINT_APP_ID).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

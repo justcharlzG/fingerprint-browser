@@ -1,5 +1,5 @@
 import React from "react";
-import type { BrowserApp, ProxyNode, ProxyPool } from "../types";
+import type { ProxyNode, ProxyPool } from "../types";
 
 export interface Toast { id: number; kind: "ok" | "err"; text: string }
 export type Notify = (kind: "ok" | "err", text: string) => void;
@@ -37,25 +37,6 @@ export function Field(props: {
       {props.children}
       {props.hint && <span className="field-hint">{props.hint}</span>}
     </label>
-  );
-}
-
-export function BrowserAppSelect(props: {
-  apps: BrowserApp[];
-  value: string;
-  onChange: (id: string) => void;
-  preferKind?: string;
-}) {
-  return (
-    <select value={props.value} onChange={(e) => props.onChange(e.target.value)}>
-      <option value="">（请选择浏览器应用）</option>
-      {props.apps.map((a) => (
-        <option key={a.id} value={a.id}>
-          {a.name}{a.kind === "fingerprint" ? " · 指纹内核" : ""}
-          {props.preferKind && a.kind === props.preferKind ? "（推荐）" : ""}
-        </option>
-      ))}
-    </select>
   );
 }
 

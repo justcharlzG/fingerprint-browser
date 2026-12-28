@@ -1,4 +1,4 @@
-# 指纹浏览器设计方案 v0.4（已审核，v0.1 已实施）
+# 指纹浏览器设计方案 v0.5（已审核，v0.1 已实施）
 
 日期：2026-12-28
 状态：用户已于 2026-12-28 审核通过，v0.1 代码已实施并提交（M1-M3 功能合并首版，macOS）。
@@ -31,7 +31,7 @@
 - 指纹环境：macOS 上管理多个指纹浏览器账号，固定种子生成稳定指纹，
   重启不变，一键启动 / 停止、状态可见。
 - Chrome 环境：手动或批量添加本地已有的 Chrome user-data-dir，
-  自选 Chrome 应用（Google Chrome / Chromium 等）与启动参数，
+  使用全局设置的 Google Chrome.app 与自定义启动参数，
   纳入统一列表管理，登录态原样保留。
 - 代理池（核心功能，不是二期）：订阅 / 手动节点统一入池，
   指纹环境与 Chrome 环境都从池中选代理、固定绑定、一账号一出口；
@@ -107,7 +107,8 @@
 `environments` 表：
 - id（UUID）、name、group_name、note、created_at、last_launched_at
 - kind：`fingerprint`（指纹环境）或 `chrome`（已有 Chrome userdata）
-- browser_app_id：用哪个浏览器应用启动（见 `browser_apps`）
+- browser_app_id：用哪个浏览器应用启动（见 `browser_apps`）；
+  新建环境默认引用全局固定 id（global-fingerprint / global-chrome）
 - user_data_dir：指纹环境在应用数据目录下自动创建；
   Chrome 环境指向用户已有的目录（原地使用，不复制、不迁移）
 - custom_args：用户自定义启动参数（字符串数组，见 §7）
@@ -117,15 +118,24 @@
 - 指纹环境专有：seed、screen_width、screen_height、timezone、
   language、exit_country
 
-`browser_apps` 表（可注册多个）：
-- id、name、app_path（如 /Applications/Google Chrome.app）、
-  executable_path、kind（fingerprint-chromium / chrome / chromium / 其他）
-- version、sha256（指纹内核强制校验；普通 Chrome 只记录版本，
-  自动更新后提示刷新，不阻止启动）
+`browser_apps` 表：
+- 全局浏览器（v0.5）：Chromium.app（指纹内核）与 Google Chrome.app
+  在设置页统一配置路径（Settings.fingerprintAppPath /
+  chromeAppPath，默认 /Applications/Chromium.app 与
+  /Applications/Google Chrome.app），以固定 id global-fingerprint /
+  global-chrome 注册；创建/批量导入/编辑环境不再选择浏览器路径，
+  环境引用固定 id，改全局路径后已有环境自动跟随。保存设置时自动
+  注册/更新（指纹内核记录 sha256，路径未变保留已锁定哈希），
+  路径不存在时跳过注册但保存成功，创建环境时再明确报错提示。
+- 其他浏览器仍可手动添加注册（id 为 UUID），仅作备用。
+- 字段：id、name、app_path、executable_path、kind、version、
+  sha256（指纹内核强制校验；普通 Chrome 只记录版本，自动更新后
+  提示刷新，不阻止启动）
 
 `proxy_pools` / `proxy_nodes` 表：见 §6。
 
-`settings` 表：data_dir、default_startup_url、出口校验端点与开关。
+`settings` 表：data_dir、default_startup_url、出口校验端点与开关、
+  fingerprint_app_path / chrome_app_path（全局浏览器路径）。
 
 文件布局（应用数据目录，权限 0700）：
 ```
@@ -182,13 +192,15 @@ last_exit_ip、last_checked_at、被哪些环境绑定。
 ## 7. Chrome 环境：手动 / 批量添加已有 userdata
 
 添加方式：
-- 手动单个：选 user-data-dir 目录 + 选浏览器应用 + 填启动参数 +
+- 手动单个：选 user-data-dir 目录 + 填启动参数（浏览器用全局
+  Google Chrome.app）+
   从代理池选节点。
 - 批量导入：选一个父目录，扫描其下子目录，凡含 `Local State` 或
   `Default/Preferences` 的判定为 user-data-dir，列出预览（目录名、
   检测到的 profile 数、占用大小、是否已被其他环境引用），勾选后
   批量建环境；也可粘贴多行路径批量添加。
-- 批量导入时统一指定：浏览器应用、启动参数模板、代理分配策略
+- 批量导入时统一指定：启动参数模板、代理分配策略（浏览器统一
+  用全局 Google Chrome.app）
   （逐个手选 / 轮流分配 / 按国家分配 / 暂不绑定）。
 
 启动参数：
@@ -314,12 +326,14 @@ v2（M4）标签页同步、iframe 深层同步、拖拽、主从热切换完善
   搜索与分组筛选；批量启动 / 停止、批量换绑代理。
 - 新建指纹环境：名称、分组、代理节点选择、出口国家预设（自动带出
   时区 / 语言）、屏幕规格、启动页；指纹重置在高级区，带警告。
-- 添加 Chrome 环境：单选目录或批量扫描父目录预览勾选；浏览器应用
-  选择、启动参数编辑（粘贴命令解析）、代理分配策略。
+- 添加 Chrome 环境：单选目录或批量扫描父目录预览勾选；启动参数
+  编辑（粘贴命令解析）、代理分配策略；浏览器只读提示全局设置。
 - 代理池：池列表与节点表（国家、延迟、出口 IP、绑定环境、状态），
   订阅刷新、批量测速、手动节点批量导入。
-- 设置：浏览器应用注册（指纹内核版本 / 哈希状态）、数据目录、
-  出口校验端点与开关。
+- 设置：顶部「全局浏览器」统一配置 Chromium.app / Google
+  Chrome.app 路径（带选择按钮、自动检测默认路径、版本与哈希
+  锁定状态），下方已注册应用只读列表（手动添加其他浏览器保留），
+  数据目录、出口校验端点与开关。
 - 顶部常驻风险条：小额热钱包提醒 + 指纹内核版本锁定状态。
 
 ## 12. 里程碑与验收
@@ -391,3 +405,6 @@ CDP 主从同步，v1 入 M3）。
 v0.4 变更（2026-12-28 竞品调研后）：同步设计补入元素锚点对齐、
 同步控制台、差异文本 / 随机数字 / 延迟模拟、同标签页；明确
 头部产品靠自有内核采集输入，我们用注入采集替代的边界。
+v0.5 变更（2026-12-28 用户补充）：Chromium.app 与 Chrome.app 改为
+设置页全局选项（固定 id 注册、改路径已有环境跟随），创建/批量
+导入/编辑环境移除浏览器选择器，改为只读提示。

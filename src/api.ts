@@ -1,8 +1,10 @@
 // invoke wrapper. In a plain browser (vite dev without Tauri) every command
 // is served by an in-memory mock so the UI can be previewed and clicked through.
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import type {
-  BrowserApp,
+import {
+  GLOBAL_CHROME_APP_ID,
+  GLOBAL_FINGERPRINT_APP_ID,
+  type BrowserApp,
   Environment,
   ProxyNode,
   ProxyPool,
@@ -29,19 +31,19 @@ export async function call<T>(name: string, args?: Args): Promise<T> {
 export const api = {
   listEnvironments: () => call<Environment[]>("list_environments"),
   createFingerprintEnv: (a: {
-    name: string; groupName: string; browserAppId: string;
+    name: string; groupName: string; browserAppId?: string | null;
     proxyNodeId: string | null; exitCountry: string | null;
     timezone: string | null; language: string | null;
     screenWidth: number | null; screenHeight: number | null;
     startupUrl: string | null; customArgs: string[];
   }) => call<Environment>("create_fingerprint_env", a),
   addChromeEnv: (a: {
-    name: string; groupName: string; browserAppId: string; userDataDir: string;
+    name: string; groupName: string; browserAppId?: string | null; userDataDir: string;
     proxyNodeId: string | null; startupUrl: string | null; customArgs: string[];
   }) => call<Environment>("add_chrome_env", a),
   updateEnvironment: (a: {
     id: string; name: string; groupName: string; note: string;
-    browserAppId: string; customArgs: string[];
+    browserAppId?: string | null; customArgs: string[];
     startupUrl: string | null; proxyNodeId: string | null;
   }) => call<Environment>("update_environment", a),
   deleteEnvironment: (id: string, deleteProfile: boolean) =>
@@ -52,7 +54,7 @@ export const api = {
     call<UserDataCandidate[]>("scan_userdata", { parentDir }),
   batchAddChromeEnvs: (a: {
     items: { name: string; userDataDir: string }[];
-    browserAppId: string; customArgs: string[];
+    browserAppId?: string | null; customArgs: string[];
     proxyNodeIds: (string | null)[];
   }) => call<Environment[]>("batch_add_chrome_envs", a),
 
@@ -104,14 +106,14 @@ const nid = (p: string) => `${p}-mock-${seq++}`;
 
 const mockApps: BrowserApp[] = [
   {
-    id: "app-fp", name: "Chromium (指纹内核)",
+    id: GLOBAL_FINGERPRINT_APP_ID, name: "Chromium（指纹内核）",
     appPath: "/Applications/Chromium.app",
     executablePath: "/Applications/Chromium.app/Contents/MacOS/Chromium",
     kind: "fingerprint", version: "148.0.7778.215",
     sha256: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
   },
   {
-    id: "app-chrome", name: "Google Chrome",
+    id: GLOBAL_CHROME_APP_ID, name: "Google Chrome",
     appPath: "/Applications/Google Chrome.app",
     executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     kind: "chrome", version: "143.0.7499.41", sha256: null,
@@ -132,7 +134,7 @@ const mockNodes: ProxyNode[] = [
 const mockEnvs: Environment[] = [
   {
     id: "env-1", name: "账号 A", groupName: "Web3", note: "", kind: "fingerprint",
-    browserAppId: "app-fp", userDataDir: "~/Library/Application Support/fingerprint-browser/profiles/env-1",
+    browserAppId: GLOBAL_FINGERPRINT_APP_ID, userDataDir: "~/Library/Application Support/fingerprint-browser/profiles/env-1",
     customArgs: [], startupUrl: "https://example.com", proxyNodeId: "node-jp",
     seed: 1111, screenWidth: 1512, screenHeight: 982, timezone: "Asia/Tokyo",
     language: "ja-JP", exitCountry: "JP", createdAt: now - 86400_000,
@@ -140,7 +142,7 @@ const mockEnvs: Environment[] = [
   },
   {
     id: "env-2", name: "旧 Chrome 环境", groupName: "日常", note: "已有 userdata", kind: "chrome",
-    browserAppId: "app-chrome", userDataDir: "/Users/demo/chrome-data/profile-1",
+    browserAppId: GLOBAL_CHROME_APP_ID, userDataDir: "/Users/demo/chrome-data/profile-1",
     customArgs: ["--disable-features=Translate"], startupUrl: null, proxyNodeId: "node-hk",
     seed: null, screenWidth: null, screenHeight: null, timezone: null,
     language: null, exitCountry: null, createdAt: now - 172800_000,
@@ -155,12 +157,27 @@ let mockSettings: Settings = {
   exitCheckEnabled: true,
   allowDirectLaunch: false,
   singboxPath: null,
+  fingerprintAppPath: "/Applications/Chromium.app",
+  chromeAppPath: "/Applications/Google Chrome.app",
 };
 
 let mockSync: SyncStatus = { active: false, masterId: null, followerIds: [], pausedIds: [], divergedIds: [] };
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const delay = () => new Promise((r) => setTimeout(r, 120));
+
+function syncMockGlobalApps() {
+  const fp = mockApps.find((x) => x.id === GLOBAL_FINGERPRINT_APP_ID);
+  if (fp && mockSettings.fingerprintAppPath) {
+    fp.appPath = mockSettings.fingerprintAppPath;
+    fp.executablePath = `${mockSettings.fingerprintAppPath}/Contents/MacOS/Chromium`;
+  }
+  const chrome = mockApps.find((x) => x.id === GLOBAL_CHROME_APP_ID);
+  if (chrome && mockSettings.chromeAppPath) {
+    chrome.appPath = mockSettings.chromeAppPath;
+    chrome.executablePath = `${mockSettings.chromeAppPath}/Contents/MacOS/Google Chrome`;
+  }
+}
 
 async function mockCall(name: string, args?: Args): Promise<unknown> {
   await delay();
@@ -170,7 +187,7 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
     case "create_fingerprint_env": {
       const env: Environment = {
         id: nid("env"), name: a.name, groupName: a.groupName ?? "", note: "",
-        kind: "fingerprint", browserAppId: a.browserAppId,
+        kind: "fingerprint", browserAppId: a.browserAppId ?? GLOBAL_FINGERPRINT_APP_ID,
         userDataDir: `~/Library/Application Support/fingerprint-browser/profiles/${nid("p")}`,
         customArgs: a.customArgs ?? [], startupUrl: a.startupUrl ?? null,
         proxyNodeId: a.proxyNodeId ?? null,
@@ -185,7 +202,7 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
     case "add_chrome_env": {
       const env: Environment = {
         id: nid("env"), name: a.name, groupName: a.groupName ?? "", note: "",
-        kind: "chrome", browserAppId: a.browserAppId, userDataDir: a.userDataDir,
+        kind: "chrome", browserAppId: a.browserAppId ?? GLOBAL_CHROME_APP_ID, userDataDir: a.userDataDir,
         customArgs: a.customArgs ?? [], startupUrl: a.startupUrl ?? null,
         proxyNodeId: a.proxyNodeId ?? null, seed: null, screenWidth: null,
         screenHeight: null, timezone: null, language: null, exitCountry: null,
@@ -198,7 +215,7 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
       if (!env) throw "环境不存在";
       Object.assign(env, {
         name: a.name, groupName: a.groupName, note: a.note,
-        browserAppId: a.browserAppId, customArgs: a.customArgs,
+        browserAppId: a.browserAppId ?? env.browserAppId, customArgs: a.customArgs,
         startupUrl: a.startupUrl, proxyNodeId: a.proxyNodeId,
       });
       return clone(env);
@@ -228,7 +245,7 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
       const created: Environment[] = (a.items as { name: string; userDataDir: string }[]).map(
         (item, i) => ({
           id: nid("env"), name: item.name, groupName: "", note: "", kind: "chrome" as const,
-          browserAppId: a.browserAppId, userDataDir: item.userDataDir,
+          browserAppId: a.browserAppId ?? GLOBAL_CHROME_APP_ID, userDataDir: item.userDataDir,
           customArgs: a.customArgs ?? [], startupUrl: null,
           proxyNodeId: (a.proxyNodeIds as (string | null)[])[i] ?? null,
           seed: null, screenWidth: null, screenHeight: null, timezone: null,
@@ -240,7 +257,14 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
       return clone(created);
     }
     case "list_browser_apps": return clone(mockApps);
-    case "detect_browser_apps": return clone(mockApps);
+    case "detect_browser_apps": {
+      if (!mockSettings.fingerprintAppPath)
+        mockSettings.fingerprintAppPath = "/Applications/Chromium.app";
+      if (!mockSettings.chromeAppPath)
+        mockSettings.chromeAppPath = "/Applications/Google Chrome.app";
+      syncMockGlobalApps();
+      return clone(mockApps);
+    }
     case "add_browser_app": {
       const app: BrowserApp = {
         id: nid("app"), name: a.name || "浏览器", appPath: a.appPath,
@@ -250,6 +274,8 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
       mockApps.push(app); return clone(app);
     }
     case "delete_browser_app": {
+      if (a.id === GLOBAL_FINGERPRINT_APP_ID || a.id === GLOBAL_CHROME_APP_ID)
+        throw "全局浏览器不能删除，请在设置页「全局浏览器」中修改其路径";
       const i = mockApps.findIndex((x) => x.id === a.id);
       if (i >= 0) mockApps.splice(i, 1);
       return undefined;
@@ -314,9 +340,11 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
       return clone(node);
     }
     case "get_settings": return clone(mockSettings);
-    case "update_settings":
+    case "update_settings": {
       mockSettings = clone(a.settings as Settings);
+      syncMockGlobalApps();
       return clone(mockSettings);
+    }
     case "sync_start":
       mockSync = {
         active: true, masterId: a.masterId, followerIds: a.followerIds,

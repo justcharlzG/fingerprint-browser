@@ -3,10 +3,31 @@ import { api } from "../api";
 import { errText, formatBytes, formatTime, parseLaunchArgs, pickDirectory } from "../lib";
 import {
   COUNTRY_PRESETS, SCREEN_SIZES, countryName,
+  GLOBAL_CHROME_APP_ID, GLOBAL_FINGERPRINT_APP_ID,
   type BrowserApp, type Environment, type ProxyNode, type ProxyPool,
   type UserDataCandidate,
 } from "../types";
-import { BrowserAppSelect, Empty, Field, Modal, ProxyNodeSelect, type Notify } from "./ui";
+import { Empty, Field, Modal, ProxyNodeSelect, type Notify } from "./ui";
+
+/** Read-only note: browser app comes from the global Settings, no picker. */
+function GlobalBrowserHint(props: { apps: BrowserApp[]; kind: "fingerprint" | "chrome" }) {
+  const globalId =
+    props.kind === "fingerprint" ? GLOBAL_FINGERPRINT_APP_ID : GLOBAL_CHROME_APP_ID;
+  const app = props.apps.find((a) => a.id === globalId);
+  const label =
+    props.kind === "fingerprint"
+      ? "Chromium.app（指纹内核）"
+      : "Google Chrome.app";
+  return (
+    <Field label="浏览器（全局设置）">
+      <div className="notice" style={{ margin: 0 }}>
+        使用全局设置：{label}
+        {app ? <span className="mono"> · {app.appPath}</span> : "（尚未就绪）"}
+        ，可在设置页修改
+      </div>
+    </Field>
+  );
+}
 
 interface Props {
   envs: Environment[];
@@ -226,10 +247,8 @@ function ArgsField(props: {
 
 function FingerprintForm(props: Props & { onClose: () => void }) {
   const { apps, pools, nodes, reload, notify, onClose } = props;
-  const fpApp = apps.find((a) => a.kind === "fingerprint");
   const [name, setName] = useState("");
   const [groupName, setGroupName] = useState("");
-  const [browserAppId, setBrowserAppId] = useState(fpApp?.id ?? "");
   const [proxyNodeId, setProxyNodeId] = useState<string | null>(null);
   const [country, setCountry] = useState("JP");
   const [screen, setScreen] = useState("1512x982");
@@ -241,12 +260,11 @@ function FingerprintForm(props: Props & { onClose: () => void }) {
 
   async function submit() {
     if (!name.trim()) return notify("err", "请填写环境名称");
-    if (!browserAppId) return notify("err", "请选择浏览器应用（先在设置里检测/添加）");
     const [w, h] = screen.split("x").map(Number);
     setBusy(true);
     try {
       await api.createFingerprintEnv({
-        name: name.trim(), groupName: groupName.trim(), browserAppId,
+        name: name.trim(), groupName: groupName.trim(),
         proxyNodeId, exitCountry: country,
         timezone: preset?.timezone ?? null, language: preset?.language ?? null,
         screenWidth: w, screenHeight: h,
@@ -266,9 +284,7 @@ function FingerprintForm(props: Props & { onClose: () => void }) {
       <div className="form-grid">
         <Field label="名称 *"><input value={name} onChange={(e) => setName(e.target.value)} placeholder="如 账号 A" /></Field>
         <Field label="分组"><input value={groupName} onChange={(e) => setGroupName(e.target.value)} placeholder="如 Web3" /></Field>
-        <Field label="浏览器应用 *">
-          <BrowserAppSelect apps={apps} value={browserAppId} onChange={setBrowserAppId} preferKind="fingerprint" />
-        </Field>
+        <GlobalBrowserHint apps={apps} kind="fingerprint" />
         <Field label="代理节点" hint="从代理池选择，固定绑定；不绑定则启动时按直连策略处理">
           <ProxyNodeSelect nodes={nodes} pools={pools} value={proxyNodeId} onChange={setProxyNodeId} />
         </Field>
@@ -299,10 +315,8 @@ function FingerprintForm(props: Props & { onClose: () => void }) {
 
 function ChromeForm(props: Props & { onClose: () => void }) {
   const { apps, pools, nodes, reload, notify, onClose } = props;
-  const chromeApp = apps.find((a) => a.kind === "chrome");
   const [name, setName] = useState("");
   const [groupName, setGroupName] = useState("");
-  const [browserAppId, setBrowserAppId] = useState(chromeApp?.id ?? "");
   const [userDataDir, setUserDataDir] = useState("");
   const [proxyNodeId, setProxyNodeId] = useState<string | null>(null);
   const [startupUrl, setStartupUrl] = useState("");
@@ -321,13 +335,12 @@ function ChromeForm(props: Props & { onClose: () => void }) {
 
   async function submit() {
     if (!userDataDir.trim()) return notify("err", "请填写 user-data-dir 路径");
-    if (!browserAppId) return notify("err", "请选择浏览器应用");
     const fallbackName = userDataDir.trim().split("/").filter(Boolean).pop() ?? "Chrome 环境";
     setBusy(true);
     try {
       await api.addChromeEnv({
         name: name.trim() || fallbackName, groupName: groupName.trim(),
-        browserAppId, userDataDir: userDataDir.trim(), proxyNodeId,
+        userDataDir: userDataDir.trim(), proxyNodeId,
         startupUrl: startupUrl.trim() || null,
         customArgs: parseLaunchArgs(argsText).args,
       });
@@ -348,9 +361,7 @@ function ChromeForm(props: Props & { onClose: () => void }) {
       <div className="form-grid">
         <Field label="名称"><input value={name} onChange={(e) => setName(e.target.value)} placeholder="留空则用目录名" /></Field>
         <Field label="分组"><input value={groupName} onChange={(e) => setGroupName(e.target.value)} /></Field>
-        <Field label="浏览器应用 *">
-          <BrowserAppSelect apps={apps} value={browserAppId} onChange={setBrowserAppId} preferKind="chrome" />
-        </Field>
+        <GlobalBrowserHint apps={apps} kind="chrome" />
         <Field label="代理节点">
           <ProxyNodeSelect nodes={nodes} pools={pools} value={proxyNodeId} onChange={setProxyNodeId} />
         </Field>
@@ -374,11 +385,9 @@ function ChromeForm(props: Props & { onClose: () => void }) {
 
 function BatchImport(props: Props & { onClose: () => void }) {
   const { apps, pools, nodes, reload, notify, onClose } = props;
-  const chromeApp = apps.find((a) => a.kind === "chrome");
   const [parentDir, setParentDir] = useState("");
   const [candidates, setCandidates] = useState<UserDataCandidate[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [browserAppId, setBrowserAppId] = useState(chromeApp?.id ?? "");
   const [argsText, setArgsText] = useState("");
   const [strategy, setStrategy] = useState<"round" | "none" | "fixed">("round");
   const [fixedNodeId, setFixedNodeId] = useState<string | null>(null);
@@ -404,7 +413,6 @@ function BatchImport(props: Props & { onClose: () => void }) {
   }
 
   async function submit() {
-    if (!browserAppId) return notify("err", "请选择浏览器应用");
     const items = (candidates ?? []).filter((c) => selected.has(c.path));
     if (items.length === 0) return notify("err", "请至少勾选一个候选目录");
     if (strategy === "round" && nodes.length === 0)
@@ -419,7 +427,6 @@ function BatchImport(props: Props & { onClose: () => void }) {
     try {
       const created = await api.batchAddChromeEnvs({
         items: items.map((c) => ({ name: c.name, userDataDir: c.path })),
-        browserAppId,
         customArgs: parseLaunchArgs(argsText).args,
         proxyNodeIds,
       });
@@ -470,9 +477,7 @@ function BatchImport(props: Props & { onClose: () => void }) {
       )}
 
       <div className="form-grid">
-        <Field label="统一浏览器应用 *">
-          <BrowserAppSelect apps={apps} value={browserAppId} onChange={setBrowserAppId} preferKind="chrome" />
-        </Field>
+        <GlobalBrowserHint apps={apps} kind="chrome" />
         <Field label="代理分配策略">
           <select value={strategy} onChange={(e) => setStrategy(e.target.value as typeof strategy)}>
             <option value="round">从代理池轮流分配</option>
@@ -502,7 +507,6 @@ function EditForm(props: Props & { env: Environment; onClose: () => void }) {
   const [name, setName] = useState(env.name);
   const [groupName, setGroupName] = useState(env.groupName);
   const [note, setNote] = useState(env.note);
-  const [browserAppId, setBrowserAppId] = useState(env.browserAppId);
   const [proxyNodeId, setProxyNodeId] = useState<string | null>(env.proxyNodeId);
   const [startupUrl, setStartupUrl] = useState(env.startupUrl ?? "");
   const [argsText, setArgsText] = useState(env.customArgs.join("\n"));
@@ -510,12 +514,11 @@ function EditForm(props: Props & { env: Environment; onClose: () => void }) {
 
   async function submit() {
     if (!name.trim()) return notify("err", "请填写环境名称");
-    if (!browserAppId) return notify("err", "请选择浏览器应用");
     setBusy(true);
     try {
       await api.updateEnvironment({
         id: env.id, name: name.trim(), groupName: groupName.trim(), note,
-        browserAppId, customArgs: parseLaunchArgs(argsText).args,
+        customArgs: parseLaunchArgs(argsText).args,
         startupUrl: startupUrl.trim() || null, proxyNodeId,
       });
       await reload();
@@ -536,9 +539,7 @@ function EditForm(props: Props & { env: Environment; onClose: () => void }) {
       <div className="form-grid">
         <Field label="名称 *"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
         <Field label="分组"><input value={groupName} onChange={(e) => setGroupName(e.target.value)} /></Field>
-        <Field label="浏览器应用 *">
-          <BrowserAppSelect apps={apps} value={browserAppId} onChange={setBrowserAppId} />
-        </Field>
+        <GlobalBrowserHint apps={apps} kind={env.kind} />
         <Field label="代理节点" hint="换绑代理会改变出口 IP，指纹环境请谨慎">
           <ProxyNodeSelect nodes={nodes} pools={pools} value={proxyNodeId} onChange={setProxyNodeId} />
         </Field>
