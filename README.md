@@ -19,7 +19,17 @@ userdata 环境、代理池分配、多窗口同步与一键启动，浏览器�
 
 设计方案：[docs/DESIGN.md](docs/DESIGN.md)，接口契约：[docs/API.md](docs/API.md)
 
-## 在 Mac 上运行
+## 获取构建产物（推荐）
+
+不在本地编译：GitHub Actions 在每次推送 main、打 `v*` 标签或手动
+触发时自动跑核心测试 + 前端构建，并编译 macOS universal
+（Apple Silicon + Intel）`.app` 与 `.dmg`，产物在仓库的
+Actions 页对应运行里下载（artifact
+`fingerprint-browser-macos-universal`，含 SHA256SUMS.txt）；
+打标签或手动勾选 publish_release 时还会发布 GitHub Release。
+应用为 ad-hoc 签名，首次打开请右键「打开」绕过 Gatekeeper 提示。
+
+## 在 Mac 上本地运行（开发）
 
 前置：Node.js、Rust（rustup）、Xcode Command Line Tools。
 
