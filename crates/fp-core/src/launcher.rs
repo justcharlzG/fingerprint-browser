@@ -4,7 +4,7 @@ use crate::proxy_bridge::{start_bridge, BridgeHandle, Upstream};
 use crate::secrets;
 use crate::singbox::{self, SingboxHandle};
 use crate::AppCore;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 pub struct RunningEnv {
@@ -19,6 +19,25 @@ impl RunningEnv {
     fn alive(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
+}
+
+/// Resolve the sing-box binary: explicit settings path first, then the
+/// bundled sidecar next to the main executable (Contents/MacOS/sing-box in
+/// the .app; target-suffixed names appear in dev builds).
+pub(crate) fn resolve_singbox_path(settings_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = settings_path.map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    [
+        "sing-box",
+        "sing-box-universal-apple-darwin",
+        "sing-box-aarch64-apple-darwin",
+        "sing-box-x86_64-apple-darwin",
+    ]
+    .iter()
+    .map(|name| exe_dir.join(name))
+    .find(|p| p.exists())
 }
 
 #[derive(Default, Clone, Copy)]
@@ -94,31 +113,38 @@ impl AppCore {
                     .get(&secrets::node_raw_uri_key(&node.id))
                     .ok_or_else(|| "节点缺少原始 URI，请刷新订阅后重试".to_string())?;
                 let settings = self.get_settings();
-                // Lock sing-box hash on first use, verify afterwards.
-                let expected = match self.store.get_kv("singboxSha256") {
-                    Some(h) => Some(h),
-                    None => {
-                        if let Some(p) = settings.singbox_path.as_deref() {
-                            if Path::new(p).exists() {
-                                if let Ok(h) = singbox::sha256_file(Path::new(p)) {
+                let singbox_path = resolve_singbox_path(settings.singbox_path.as_deref());
+                // Lock sing-box hash on first use, verify afterwards. Only
+                // for a user-configured binary: the bundled sidecar is
+                // already SHA-256-verified at build time, and locking it
+                // would break every app upgrade that bumps sing-box.
+                let user_configured = settings
+                    .singbox_path
+                    .as_deref()
+                    .map(|p| !p.trim().is_empty())
+                    .unwrap_or(false);
+                let expected = if !user_configured {
+                    None
+                } else {
+                    match self.store.get_kv("singboxSha256") {
+                        Some(h) => Some(h),
+                        None => match singbox_path.as_deref().filter(|p| p.exists()) {
+                            Some(p) => match singbox::sha256_file(p) {
+                                Ok(h) => {
                                     let _ = self.store.set_kv("singboxSha256", &h);
                                     Some(h)
-                                } else {
-                                    None
                                 }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
+                                Err(_) => None,
+                            },
+                            None => None,
+                        },
                     }
                 };
                 let work_dir = self.data_dir.join("singbox");
                 let handle = singbox::start_singbox(
                     node,
                     &raw_uri,
-                    settings.singbox_path.as_deref(),
+                    singbox_path.as_deref().and_then(|p| p.to_str()),
                     expected.as_deref(),
                     &work_dir,
                 )

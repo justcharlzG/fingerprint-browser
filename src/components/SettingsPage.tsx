@@ -251,10 +251,10 @@ export default function SettingsPage(props: Props) {
               <input className="mono" value={form.exitCheckUrl}
                 onChange={(e) => setForm({ ...form, exitCheckUrl: e.target.value })} />
             </Field>
-            <Field label="sing-box 路径" hint="订阅节点转发用；留空则使用内置/自动查找">
+            <Field label="sing-box 路径" hint="订阅节点转发用；留空使用内置 sing-box（已打包在 app 内，无需安装）">
               <input className="mono" value={form.singboxPath ?? ""}
                 onChange={(e) => setForm({ ...form, singboxPath: e.target.value })}
-                placeholder="/opt/homebrew/bin/sing-box" />
+                placeholder="留空使用内置 sing-box" />
             </Field>
           </div>
           <div className="check-list">
