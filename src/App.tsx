@@ -10,15 +10,17 @@ import EnvironmentsPage from "./components/EnvironmentsPage";
 import ProxyPoolPage from "./components/ProxyPoolPage";
 import SyncPage from "./components/SyncPage";
 import SettingsPage from "./components/SettingsPage";
+import AboutPage from "./components/AboutPage";
 import type { Notify, Toast } from "./components/ui";
 
-type Tab = "environments" | "proxies" | "sync" | "settings";
+type Tab = "environments" | "proxies" | "sync" | "settings" | "about";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "environments", label: "环境" },
   { key: "proxies", label: "代理池" },
   { key: "sync", label: "同步" },
   { key: "settings", label: "设置" },
+  { key: "about", label: "说明" },
 ];
 
 export default function App() {
@@ -92,7 +94,7 @@ export default function App() {
       </div>
 
       <header className="app-head">
-        <h1>指纹浏览器</h1>
+        <h1>千面浏览器</h1>
         <nav className="tabs">
           {TABS.map((t) => (
             <button
@@ -129,6 +131,7 @@ export default function App() {
         {tab === "settings" && (
           <SettingsPage apps={apps} settings={settings} reload={reload} notify={notify} />
         )}
+        {tab === "about" && <AboutPage notify={notify} />}
       </main>
 
       <div className="toasts">

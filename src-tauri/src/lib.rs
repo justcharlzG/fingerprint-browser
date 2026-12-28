@@ -275,6 +275,28 @@ fn sync_random_number(state: Core, min: i64, max: i64) -> Result<(), String> {
     lock(&state).sync_random_number(min, max)
 }
 
+/// Open an http(s) link in the system default browser (说明页外链).
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("只允许打开 http(s) 链接".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(&url);
+        c
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(&url);
+        c
+    };
+    cmd.spawn().map_err(|e| format!("打开链接失败: {e}"))?;
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -316,6 +338,7 @@ pub fn run() {
             sync_open_url,
             sync_designated_text,
             sync_random_number,
+            open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

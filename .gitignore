@@ -7,3 +7,6 @@ profiles/
 logs/
 .DS_Store
 src-tauri/binaries/
+assets/
+src-tauri/icons/*.png
+src-tauri/icons/*.icns

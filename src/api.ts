@@ -88,6 +88,7 @@ export const api = {
   }) => call<SyncStatus>("sync_start", a),
   syncStop: () => call<void>("sync_stop"),
   syncStatus: () => call<SyncStatus>("sync_status"),
+  openExternalUrl: (url: string) => call<void>("open_external_url", { url }),
   syncSetPaused: (envId: string, paused: boolean) =>
     call<SyncStatus>("sync_set_paused", { envId, paused }),
   syncAlign: () => call<void>("sync_align"),
@@ -183,6 +184,9 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
   await delay();
   const a = (args ?? {}) as Record<string, any>;
   switch (name) {
+    case "open_external_url":
+      window.open(String(a.url), "_blank", "noopener");
+      return undefined;
     case "list_environments": return clone(mockEnvs);
     case "create_fingerprint_env": {
       const env: Environment = {

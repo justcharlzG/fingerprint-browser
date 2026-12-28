@@ -1,4 +1,4 @@
-# fingerprint-browser（指纹浏览器）
+# 千面浏览器（fingerprint-browser）
 
 独立的指纹浏览器管理应用（macOS）：管理壳负责指纹环境、已有 Chrome
 userdata 环境、代理池分配、多窗口同步与一键启动，浏览器内核使用
