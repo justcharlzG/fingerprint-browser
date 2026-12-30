@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
-import { errText, formatTime } from "../lib";
+import { confirmDialog, errText, formatTime } from "../lib";
 import { countryName, type Environment, type ProxyNode, type ProxyPool } from "../types";
 import { Empty, Field, Modal, type Notify } from "./ui";
 
@@ -89,8 +89,8 @@ export default function ProxyPoolPage(props: Props) {
                   <button className="btn btn-sm" onClick={() => setImportingTo(p)}>批量导入节点</button>
                 )}
                 <button className="btn btn-sm btn-danger" disabled={busyId === p.id}
-                  onClick={() => {
-                    if (window.confirm(`删除代理池「${p.name}」及其全部节点？已绑定环境将失去代理。`))
+                  onClick={async () => {
+                    if (await confirmDialog(`删除代理池「${p.name}」及其全部节点？已绑定环境将失去代理。`))
                       act(p.id, () => api.deleteProxyPool(p.id), "代理池已删除");
                   }}>
                   删除
@@ -148,8 +148,8 @@ export default function ProxyPoolPage(props: Props) {
                     {busyId === n.id ? "检测中…" : "测速"}
                   </button>{" "}
                   <button className="btn btn-sm btn-danger" disabled={busyId === n.id}
-                    onClick={() => {
-                      if (window.confirm(`删除节点「${n.name}」？`))
+                    onClick={async () => {
+                      if (await confirmDialog(`删除节点「${n.name}」？`))
                         act(n.id, () => api.deleteProxyNode(n.id), "节点已删除");
                     }}>
                     删除

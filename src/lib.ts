@@ -100,6 +100,23 @@ export function errText(e: unknown): string {
   try { return JSON.stringify(e); } catch { return String(e); }
 }
 
+/**
+ * Confirmation dialog. Tauri replaces window.confirm with an async dialog
+ * returning a Promise, so it must never be used synchronously; use the
+ * dialog plugin in the app and fall back to window.confirm in preview.
+ */
+export async function confirmDialog(message: string): Promise<boolean> {
+  if ("__TAURI_INTERNALS__" in (window as unknown as Record<string, unknown>)) {
+    try {
+      const { confirm } = await import("@tauri-apps/plugin-dialog");
+      return await confirm(message, { title: "千面浏览器" });
+    } catch {
+      return false;
+    }
+  }
+  return window.confirm(message);
+}
+
 /** Pick a directory via Tauri dialog; returns null in browser preview / on cancel. */
 export async function pickDirectory(title: string): Promise<string | null> {
   try {

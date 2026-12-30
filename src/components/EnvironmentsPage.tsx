@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { api } from "../api";
-import { errText, formatBytes, formatTime, parseLaunchArgs, pickDirectory } from "../lib";
+import { confirmDialog, errText, formatBytes, formatTime, parseLaunchArgs, pickDirectory } from "../lib";
 import {
   COUNTRY_PRESETS, SCREEN_SIZES, countryName,
   GLOBAL_CHROME_APP_ID, GLOBAL_FINGERPRINT_APP_ID,
@@ -108,8 +108,8 @@ export default function EnvironmentsPage(props: Props) {
   async function removeEnv(e: Environment) {
     const alsoProfile =
       e.kind === "fingerprint" &&
-      window.confirm(`删除环境「${e.name}」？\n\n确定 = 同时删除 profile 目录（登录态一并清除）\n取消 = 只删记录，保留目录`);
-    if (e.kind === "chrome" && !window.confirm(`删除环境记录「${e.name}」？\nuserdata 目录不会被删除。`))
+      (await confirmDialog(`删除环境「${e.name}」？\n\n确定 = 同时删除 profile 目录（登录态一并清除）\n取消 = 只删记录，保留目录`));
+    if (e.kind === "chrome" && !(await confirmDialog(`删除环境记录「${e.name}」？\nuserdata 目录不会被删除。`)))
       return;
     await act(() => api.deleteEnvironment(e.id, alsoProfile), "环境已删除");
   }

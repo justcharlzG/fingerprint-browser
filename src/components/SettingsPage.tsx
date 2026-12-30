@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { errText, pickApp } from "../lib";
+import { confirmDialog, errText, pickApp } from "../lib";
 import {
   DEFAULT_CHROME_APP_PATH, DEFAULT_FINGERPRINT_APP_PATH,
   GLOBAL_CHROME_APP_ID, GLOBAL_FINGERPRINT_APP_ID,
@@ -219,8 +219,8 @@ export default function SettingsPage(props: Props) {
                     <span className="muted small">上方修改路径</span>
                   ) : (
                     <button className="btn btn-sm btn-danger" disabled={busy}
-                      onClick={() => {
-                        if (window.confirm(`删除浏览器应用「${a.name}」的注册？已用它的环境将无法启动。`))
+                      onClick={async () => {
+                        if (await confirmDialog(`删除浏览器应用「${a.name}」的注册？已用它的环境将无法启动。`))
                           act(() => api.deleteBrowserApp(a.id), "已删除");
                       }}>
                       删除
