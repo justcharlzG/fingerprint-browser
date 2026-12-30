@@ -15,6 +15,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// Trim an optional form field; empty means unset.
+fn clean_opt(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 pub struct AppCore {
     pub(crate) store: store::Store,
     pub(crate) secrets: secrets::SecretStore,
@@ -69,9 +74,13 @@ impl AppCore {
             singbox_path: None,
             fingerprint_app_path: Some(DEFAULT_FINGERPRINT_APP_PATH.to_string()),
             chrome_app_path: Some(DEFAULT_CHROME_APP_PATH.to_string()),
+            dock_position: "left".to_string(),
         }
     }
-    pub fn update_settings(&self, settings: Settings) -> Result<Settings, String> {
+    pub fn update_settings(&self, mut settings: Settings) -> Result<Settings, String> {
+        if settings.dock_position != "top" {
+            settings.dock_position = "left".to_string();
+        }
         std::fs::create_dir_all(&settings.data_dir).map_err(|e| e.to_string())?;
         self.store.set_kv(
             "settings",
@@ -323,6 +332,8 @@ impl AppCore {
         screen_height: Option<i64>,
         startup_url: Option<String>,
         custom_args: Vec<String>,
+        dock_icon: Option<String>,
+        dock_label: Option<String>,
     ) -> Result<Environment, String> {
         let browser_app_id = self.resolve_env_browser_app_id("fingerprint", browser_app_id)?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -359,11 +370,14 @@ impl AppCore {
             created_at: now_ms(),
             last_launched_at: None,
             running: false,
+            dock_icon: clean_opt(dock_icon),
+            dock_label: clean_opt(dock_label),
         };
         self.store.insert_environment(&env)?;
         Ok(env)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add_chrome_env(
         &self,
         name: String,
@@ -373,6 +387,8 @@ impl AppCore {
         proxy_node_id: Option<String>,
         startup_url: Option<String>,
         custom_args: Vec<String>,
+        dock_icon: Option<String>,
+        dock_label: Option<String>,
     ) -> Result<Environment, String> {
         if !Path::new(&user_data_dir).is_dir() {
             return Err(format!("user-data-dir 不存在: {user_data_dir}"));
@@ -398,6 +414,8 @@ impl AppCore {
             created_at: now_ms(),
             last_launched_at: None,
             running: false,
+            dock_icon: clean_opt(dock_icon),
+            dock_label: clean_opt(dock_label),
         };
         self.store.insert_environment(&env)?;
         Ok(env)
@@ -414,6 +432,8 @@ impl AppCore {
         custom_args: Vec<String>,
         startup_url: Option<String>,
         proxy_node_id: Option<String>,
+        dock_icon: Option<String>,
+        dock_label: Option<String>,
     ) -> Result<Environment, String> {
         let mut env = self
             .store
@@ -433,6 +453,8 @@ impl AppCore {
         env.custom_args = custom_args;
         env.startup_url = startup_url;
         env.proxy_node_id = proxy_node_id;
+        env.dock_icon = clean_opt(dock_icon);
+        env.dock_label = clean_opt(dock_label);
         self.store.update_environment(&env)?;
         env.running = self.is_running(&id);
         Ok(env)
@@ -492,6 +514,8 @@ impl AppCore {
                 proxy,
                 None,
                 custom_args.clone(),
+                None,
+                None,
             )?);
         }
         Ok(out)
@@ -711,6 +735,7 @@ mod tests {
             settings.chrome_app_path.as_deref(),
             Some(DEFAULT_CHROME_APP_PATH)
         );
+        assert_eq!(settings.dock_position, "left");
     }
 
     #[test]
@@ -739,6 +764,8 @@ mod tests {
                 None,
                 None,
                 vec![],
+                Some("🦊".to_string()),
+                Some("狐狸号".to_string()),
             )
             .unwrap_err();
         assert!(err.contains("设置页"), "unexpected error: {err}");
@@ -770,9 +797,13 @@ mod tests {
                 None,
                 None,
                 vec![],
+                Some("🦊".to_string()),
+                Some("狐狸号".to_string()),
             )
             .unwrap();
         assert_eq!(env.browser_app_id, GLOBAL_FINGERPRINT_APP_ID);
+        assert_eq!(env.dock_icon.as_deref(), Some("🦊"));
+        assert_eq!(env.dock_label.as_deref(), Some("狐狸号"));
         let userdata = root.join("userdata");
         std::fs::create_dir_all(&userdata).unwrap();
         let chrome_env = core
@@ -784,6 +815,8 @@ mod tests {
                 None,
                 None,
                 vec![],
+                None,
+                None,
             )
             .unwrap();
         assert_eq!(chrome_env.browser_app_id, GLOBAL_CHROME_APP_ID);

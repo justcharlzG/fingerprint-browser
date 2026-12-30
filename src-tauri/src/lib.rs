@@ -1,7 +1,9 @@
 use fp_core::models::*;
 use fp_core::AppCore;
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{
+    AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WebviewWindowBuilder,
+};
 
 type Core<'a> = State<'a, Mutex<AppCore>>;
 
@@ -30,6 +32,8 @@ fn create_fingerprint_env(
     screen_height: Option<i64>,
     startup_url: Option<String>,
     custom_args: Vec<String>,
+    dock_icon: Option<String>,
+    dock_label: Option<String>,
 ) -> Result<Environment, String> {
     lock(&state).create_fingerprint_env(
         name,
@@ -43,6 +47,8 @@ fn create_fingerprint_env(
         screen_height,
         startup_url,
         custom_args,
+        dock_icon,
+        dock_label,
     )
 }
 
@@ -57,6 +63,8 @@ fn add_chrome_env(
     proxy_node_id: Option<String>,
     startup_url: Option<String>,
     custom_args: Vec<String>,
+    dock_icon: Option<String>,
+    dock_label: Option<String>,
 ) -> Result<Environment, String> {
     lock(&state).add_chrome_env(
         name,
@@ -66,6 +74,8 @@ fn add_chrome_env(
         proxy_node_id,
         startup_url,
         custom_args,
+        dock_icon,
+        dock_label,
     )
 }
 
@@ -81,6 +91,8 @@ fn update_environment(
     custom_args: Vec<String>,
     startup_url: Option<String>,
     proxy_node_id: Option<String>,
+    dock_icon: Option<String>,
+    dock_label: Option<String>,
 ) -> Result<Environment, String> {
     lock(&state).update_environment(
         id,
@@ -91,6 +103,8 @@ fn update_environment(
         custom_args,
         startup_url,
         proxy_node_id,
+        dock_icon,
+        dock_label,
     )
 }
 
@@ -275,6 +289,95 @@ fn sync_random_number(state: Core, min: i64, max: i64) -> Result<(), String> {
     lock(&state).sync_random_number(min, max)
 }
 
+// ---------- dock （停靠栏） ----------
+#[tauri::command]
+fn focus_environment(state: Core, id: String) -> Result<(), String> {
+    lock(&state).focus_environment(&id)
+}
+
+#[tauri::command]
+fn dock_is_open(app: AppHandle) -> bool {
+    app.get_webview_window("dock").is_some()
+}
+
+/// Open (or reposition) the always-on-top dock strip. `position` is
+/// "left" | "top"; omitted = the saved Settings dockPosition.
+#[tauri::command]
+fn open_dock(app: AppHandle, state: Core, position: Option<String>) -> Result<(), String> {
+    let (position, env_count) = {
+        let core = lock(&state);
+        let pos = position
+            .filter(|p| p == "left" || p == "top")
+            .unwrap_or_else(|| core.get_settings().dock_position);
+        let count = core.list_environments().map(|v| v.len()).unwrap_or(0);
+        (pos, count)
+    };
+    // Logical screen geometry of the primary monitor (fallback 1440x900).
+    let (mon_x, mon_y, screen_w, screen_h) = match app.primary_monitor() {
+        Ok(Some(m)) => {
+            let scale = m.scale_factor();
+            let size = m.size().to_logical::<f64>(scale);
+            let pos = m.position().to_logical::<f64>(scale);
+            (pos.x, pos.y, size.width, size.height)
+        }
+        _ => (0.0, 0.0, 1440.0, 900.0),
+    };
+    // Each env item ~64 logical px plus ~80 for the head/tail buttons.
+    let strip_len = 80.0 + 64.0 * env_count.max(1) as f64;
+    let (width, height, x, y) = if position == "top" {
+        let w = strip_len.min(screen_w * 0.8);
+        (w, 72.0, mon_x + (screen_w - w) / 2.0, mon_y)
+    } else {
+        let h = strip_len.min(screen_h * 0.8);
+        (72.0, h, mon_x, mon_y + (screen_h - h) / 2.0)
+    };
+    // Already open (e.g. switching edge): resize/move/reload in place —
+    // closing and immediately recreating the same label races on macOS.
+    if let Some(existing) = app.get_webview_window("dock") {
+        let _ = existing.set_size(LogicalSize::new(width, height));
+        let _ = existing.set_position(LogicalPosition::new(x, y));
+        let _ = existing.eval(format!("location.search = '?dock=1&pos={position}'"));
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(
+        &app,
+        "dock",
+        WebviewUrl::App(format!("index.html?dock=1&pos={position}").into()),
+    )
+    .title("千面停靠栏")
+    .inner_size(width, height)
+    .position(x, y)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .visible_on_all_workspaces(true)
+    .shadow(true)
+    .build()
+    .map_err(|e| format!("打开停靠栏失败: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn close_dock(app: AppHandle) {
+    if let Some(dock) = app.get_webview_window("dock") {
+        let _ = dock.close();
+    }
+}
+
+#[tauri::command]
+fn show_main_window(app: AppHandle) -> Result<(), String> {
+    let main = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不存在".to_string())?;
+    let _ = main.unminimize();
+    main.show().map_err(|e| e.to_string())?;
+    main.set_focus().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Open an http(s) link in the system default browser (说明页外链).
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
@@ -338,6 +441,11 @@ pub fn run() {
             sync_open_url,
             sync_designated_text,
             sync_random_number,
+            focus_environment,
+            dock_is_open,
+            open_dock,
+            close_dock,
+            show_main_window,
             open_external_url,
         ])
         .run(tauri::generate_context!())

@@ -197,6 +197,8 @@ mod tests {
             created_at: 0,
             last_launched_at: None,
             running: false,
+            dock_icon: None,
+            dock_label: None,
         }
     }
 

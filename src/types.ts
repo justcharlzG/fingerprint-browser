@@ -3,6 +3,7 @@
 export type BrowserAppKind = "fingerprint" | "chrome" | "chromium" | "other";
 export type EnvironmentKind = "fingerprint" | "chrome";
 export type ProxyPoolKind = "subscription" | "manual";
+export type DockPosition = "left" | "top";
 
 export interface BrowserApp {
   id: string;
@@ -34,6 +35,10 @@ export interface Environment {
   createdAt: number;
   lastLaunchedAt: number | null;
   running: boolean;
+  /** 停靠栏图标：单个 emoji 或 1-2 字；null = 用标题/名称首字 */
+  dockIcon: string | null;
+  /** 停靠栏标题；null = 用环境名 */
+  dockLabel: string | null;
 }
 
 export interface ProxyPool {
@@ -71,6 +76,8 @@ export interface Settings {
   fingerprintAppPath: string | null;
   /** 全局 Google Chrome.app 路径（设置页统一配置） */
   chromeAppPath: string | null;
+  /** 停靠栏位置：贴左缘竖排 / 贴顶缘横排 */
+  dockPosition: DockPosition;
 }
 
 /** 全局浏览器固定 id：环境引用它，改设置路径后已有环境自动跟随 */
@@ -93,6 +100,7 @@ export interface SyncStatus {
   followerIds: string[];
   pausedIds: string[];
   divergedIds: string[];
+  eventsReceived: number;
 }
 
 // ---- Country presets (must match backend) ----

@@ -259,6 +259,48 @@ impl AppCore {
         Ok(())
     }
 
+    /// Bring a running environment's browser window to the front (dock click).
+    /// macOS: ask System Events to make the process with this unix id
+    /// frontmost — distinguishes multiple profiles of the same .app, which
+    /// `open -a` cannot. Needs the Automation/Accessibility permission macOS
+    /// prompts for on first use.
+    pub fn focus_environment(&self, id: &str) -> Result<(), String> {
+        self.reap_dead();
+        let pid = self
+            .running
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|r| r.pid)
+            .ok_or_else(|| "该环境未在运行".to_string())?;
+        #[cfg(target_os = "macos")]
+        {
+            let script = format!(
+                "tell application \"System Events\" to set frontmost of \
+                 (first process whose unix id is {pid}) to true"
+            );
+            let out = Command::new("osascript")
+                .arg("-e")
+                .arg(&script)
+                .output()
+                .map_err(|e| format!("置前窗口失败: {e}"))?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr);
+                Err(format!(
+                    "置前窗口失败（可能需要允许千面浏览器控制 System Events：系统设置 → 隐私与安全性 → 自动化）: {}",
+                    err.trim()
+                ))
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = pid;
+            Err("置前窗口仅支持 macOS".to_string())
+        }
+    }
+
     pub fn stop_environment(&self, id: &str) -> Result<(), String> {
         let mut running = self.running.lock().unwrap();
         let mut entry = running

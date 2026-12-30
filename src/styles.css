@@ -192,3 +192,60 @@ textarea { width: 100%; resize: vertical; }
 }
 .toast-ok { border-left: 3px solid var(--ok); }
 .toast-err { border-left: 3px solid var(--err); }
+
+/* ---- 停靠栏 Dock ---- */
+.dock {
+  display: flex; align-items: stretch; gap: 2px;
+  width: 100vw; height: 100vh; padding: 4px;
+  background: rgba(28, 32, 39, 0.96);
+  border: 1px solid var(--border);
+  user-select: none; overflow: hidden;
+}
+.dock-left { flex-direction: column; }
+.dock-top { flex-direction: row; }
+.dock-items {
+  flex: 1; display: flex; gap: 2px; overflow: auto;
+  scrollbar-width: none;
+}
+.dock-items::-webkit-scrollbar { display: none; }
+.dock-left .dock-items { flex-direction: column; }
+.dock-top .dock-items { flex-direction: row; }
+.dock-item {
+  position: relative; flex: none;
+  width: 60px; height: 60px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 1px; padding: 2px;
+  background: none; border: 1px solid transparent; border-radius: 10px;
+  color: var(--text); cursor: pointer; font-family: inherit;
+}
+.dock-item:hover { background: var(--bg-raised); }
+.dock-item-on { background: var(--bg-raised); border-color: var(--border); }
+.dock-item-off { opacity: 0.5; }
+.dock-item-off:hover { opacity: 0.85; }
+.dock-icon { font-size: 24px; line-height: 1.15; }
+.dock-label {
+  font-size: 10.5px; line-height: 1.2; max-width: 56px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dock-dot {
+  position: absolute; width: 5px; height: 5px; border-radius: 50%;
+  background: transparent;
+}
+.dock-left .dock-dot { right: 5px; top: 50%; transform: translateY(-50%); }
+.dock-top .dock-dot { bottom: 3px; left: 50%; transform: translateX(-50%); }
+.dock-dot-on { background: var(--ok); }
+.dock-tool {
+  flex: none; width: 28px; height: 28px; align-self: center;
+  display: flex; align-items: center; justify-content: center;
+  background: none; border: 1px solid transparent; border-radius: 8px;
+  color: var(--muted); font-size: 14px; cursor: pointer; font-family: inherit;
+}
+.dock-tool:hover { color: var(--text); background: var(--bg-raised); border-color: var(--border); }
+.dock-empty { color: var(--muted); font-size: 11px; padding: 8px 2px; text-align: center; }
+.dock-error {
+  flex: none; align-self: center; max-width: 60px; max-height: 100%;
+  color: var(--err); font-size: 10.5px; line-height: 1.3; cursor: pointer;
+  overflow: hidden; display: -webkit-box;
+  -webkit-line-clamp: 4; -webkit-box-orient: vertical;
+}
+.dock-top .dock-error { max-width: 160px; -webkit-line-clamp: 2; }

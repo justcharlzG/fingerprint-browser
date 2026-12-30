@@ -251,6 +251,13 @@ export default function SettingsPage(props: Props) {
               <input className="mono" value={form.exitCheckUrl}
                 onChange={(e) => setForm({ ...form, exitCheckUrl: e.target.value })} />
             </Field>
+            <Field label="停靠栏位置" hint="常驻置顶窄条，点环境图标切换/启动浏览器；改完保存后重新打开停靠栏生效">
+              <select value={form.dockPosition ?? "left"}
+                onChange={(e) => setForm({ ...form, dockPosition: e.target.value as Settings["dockPosition"] })}>
+                <option value="left">左侧竖排</option>
+                <option value="top">顶部横排</option>
+              </select>
+            </Field>
             <Field label="sing-box 路径" hint="订阅节点转发用；留空使用内置 sing-box（已打包在 app 内，无需安装）">
               <input className="mono" value={form.singboxPath ?? ""}
                 onChange={(e) => setForm({ ...form, singboxPath: e.target.value })}

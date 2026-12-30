@@ -31,8 +31,9 @@ export default function App() {
   const [nodes, setNodes] = useState<ProxyNode[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [sync, setSync] = useState<SyncStatus>({
-    active: false, masterId: null, followerIds: [], pausedIds: [], divergedIds: [],
+    active: false, masterId: null, followerIds: [], pausedIds: [], divergedIds: [], eventsReceived: 0,
   });
+  const [dockOpen, setDockOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const toastSeq = useRef(0);
 
@@ -61,12 +62,26 @@ export default function App() {
   // Poll running state + sync status every 3s.
   useEffect(() => {
     const timer = setInterval(() => {
-      Promise.all([api.listEnvironments(), api.syncStatus()])
-        .then(([e, sy]) => { setEnvs(e); setSync(sy); })
+      Promise.all([api.listEnvironments(), api.syncStatus(), api.dockIsOpen()])
+        .then(([e, sy, dock]) => { setEnvs(e); setSync(sy); setDockOpen(dock); })
         .catch(() => { /* transient poll failure: keep last state */ });
     }, 3000);
     return () => clearInterval(timer);
   }, []);
+
+  async function toggleDock() {
+    try {
+      if (dockOpen) {
+        await api.closeDock();
+        setDockOpen(false);
+      } else {
+        await api.openDock(settings?.dockPosition ?? "left");
+        setDockOpen(true);
+      }
+    } catch (e) {
+      notify("err", errText(e));
+    }
+  }
 
   const fpApp = apps.find((a) => a.id === GLOBAL_FINGERPRINT_APP_ID) ?? apps.find((a) => a.kind === "fingerprint");
   const runningCount = envs.filter((e) => e.running).length;
@@ -111,6 +126,13 @@ export default function App() {
           ))}
         </nav>
         <span className="toolbar-spacer" />
+        <button
+          className={`btn btn-sm ${dockOpen ? "btn-primary" : ""}`}
+          title="常驻置顶停靠栏：点图标切换/启动各环境浏览器（位置在设置页改）"
+          onClick={toggleDock}
+        >
+          {dockOpen ? "关闭停靠栏" : "停靠栏"}
+        </button>
         <span className="muted small">
           {envs.length} 个环境 · {nodes.length} 个代理节点
         </span>

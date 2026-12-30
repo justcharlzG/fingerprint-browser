@@ -14,6 +14,9 @@ fn default_fingerprint_app_path() -> Option<String> {
 fn default_chrome_app_path() -> Option<String> {
     Some(DEFAULT_CHROME_APP_PATH.to_string())
 }
+fn default_dock_position() -> String {
+    "left".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +54,12 @@ pub struct Environment {
     pub created_at: i64,
     pub last_launched_at: Option<i64>,
     pub running: bool,
+    /// Dock （停靠栏） icon: a single emoji or 1-2 chars; None = first char of label/name.
+    #[serde(default)]
+    pub dock_icon: Option<String>,
+    /// Dock title; None/empty = use the environment name.
+    #[serde(default)]
+    pub dock_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +106,9 @@ pub struct Settings {
     /// Global Google Chrome.app, configured once in Settings.
     #[serde(default = "default_chrome_app_path")]
     pub chrome_app_path: Option<String>,
+    /// Dock edge: "left" | "top".
+    #[serde(default = "default_dock_position")]
+    pub dock_position: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +129,8 @@ pub struct SyncStatus {
     pub follower_ids: Vec<String>,
     pub paused_ids: Vec<String>,
     pub diverged_ids: Vec<String>,
+    /// Master-window events captured so far (diagnostic: 0 = capture broken).
+    pub events_received: u64,
 }
 
 impl Default for SyncStatus {
@@ -127,6 +141,7 @@ impl Default for SyncStatus {
             follower_ids: vec![],
             paused_ids: vec![],
             diverged_ids: vec![],
+            events_received: 0,
         }
     }
 }
