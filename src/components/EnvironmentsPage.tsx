@@ -106,11 +106,10 @@ export default function EnvironmentsPage(props: Props) {
   }
 
   async function removeEnv(e: Environment) {
+    if (!(await confirmDialog(`删除环境「${e.name}」？`))) return;
     const alsoProfile =
       e.kind === "fingerprint" &&
-      (await confirmDialog(`删除环境「${e.name}」？\n\n确定 = 同时删除 profile 目录（登录态一并清除）\n取消 = 只删记录，保留目录`));
-    if (e.kind === "chrome" && !(await confirmDialog(`删除环境记录「${e.name}」？\nuserdata 目录不会被删除。`)))
-      return;
+      (await confirmDialog(`同时删除 profile 目录吗？\n\n确定 = 目录和登录态一并清除\n取消 = 只删记录，保留目录`));
     await act(() => api.deleteEnvironment(e.id, alsoProfile), "环境已删除");
   }
 
