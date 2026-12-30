@@ -34,6 +34,7 @@ fn create_fingerprint_env(
     custom_args: Vec<String>,
     dock_icon: Option<String>,
     dock_label: Option<String>,
+    dock_pinned: bool,
 ) -> Result<Environment, String> {
     lock(&state).create_fingerprint_env(
         name,
@@ -49,6 +50,7 @@ fn create_fingerprint_env(
         custom_args,
         dock_icon,
         dock_label,
+        dock_pinned,
     )
 }
 
@@ -65,6 +67,7 @@ fn add_chrome_env(
     custom_args: Vec<String>,
     dock_icon: Option<String>,
     dock_label: Option<String>,
+    dock_pinned: bool,
 ) -> Result<Environment, String> {
     lock(&state).add_chrome_env(
         name,
@@ -76,6 +79,7 @@ fn add_chrome_env(
         custom_args,
         dock_icon,
         dock_label,
+        dock_pinned,
     )
 }
 
@@ -93,6 +97,7 @@ fn update_environment(
     proxy_node_id: Option<String>,
     dock_icon: Option<String>,
     dock_label: Option<String>,
+    dock_pinned: bool,
 ) -> Result<Environment, String> {
     lock(&state).update_environment(
         id,
@@ -105,6 +110,7 @@ fn update_environment(
         proxy_node_id,
         dock_icon,
         dock_label,
+        dock_pinned,
     )
 }
 
@@ -311,9 +317,9 @@ fn dock_is_open(app: AppHandle) -> bool {
 }
 
 /// Open (or reposition) the always-on-top dock strip. `position` is
-/// "left" | "top"; omitted = the saved Settings dockPosition. The dock only
-/// shows running browsers, so the strip length follows the running count.
-/// `resize_only` (dock polling saw the running count change) just resizes /
+/// "left" | "top"; omitted = the saved Settings dockPosition. The dock shows
+/// running browsers plus pinned ones, so the strip length follows that count.
+/// `resize_only` (dock polling saw the shown count change) just resizes /
 /// moves the existing window without reloading it or stealing focus.
 #[tauri::command]
 fn open_dock(
@@ -329,7 +335,7 @@ fn open_dock(
             .unwrap_or_else(|| core.get_settings().dock_position);
         let count = core
             .list_environments()
-            .map(|v| v.iter().filter(|e| e.running).count())
+            .map(|v| v.iter().filter(|e| e.running || e.dock_pinned).count())
             .unwrap_or(0);
         (pos, count)
     };

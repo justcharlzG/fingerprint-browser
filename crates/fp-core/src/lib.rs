@@ -334,6 +334,7 @@ impl AppCore {
         custom_args: Vec<String>,
         dock_icon: Option<String>,
         dock_label: Option<String>,
+        dock_pinned: bool,
     ) -> Result<Environment, String> {
         let browser_app_id = self.resolve_env_browser_app_id("fingerprint", browser_app_id)?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -372,6 +373,7 @@ impl AppCore {
             running: false,
             dock_icon: clean_opt(dock_icon),
             dock_label: clean_opt(dock_label),
+            dock_pinned,
         };
         self.store.insert_environment(&env)?;
         Ok(env)
@@ -389,6 +391,7 @@ impl AppCore {
         custom_args: Vec<String>,
         dock_icon: Option<String>,
         dock_label: Option<String>,
+        dock_pinned: bool,
     ) -> Result<Environment, String> {
         if !Path::new(&user_data_dir).is_dir() {
             return Err(format!("user-data-dir 不存在: {user_data_dir}"));
@@ -416,6 +419,7 @@ impl AppCore {
             running: false,
             dock_icon: clean_opt(dock_icon),
             dock_label: clean_opt(dock_label),
+            dock_pinned,
         };
         self.store.insert_environment(&env)?;
         Ok(env)
@@ -434,6 +438,7 @@ impl AppCore {
         proxy_node_id: Option<String>,
         dock_icon: Option<String>,
         dock_label: Option<String>,
+        dock_pinned: bool,
     ) -> Result<Environment, String> {
         let mut env = self
             .store
@@ -455,6 +460,7 @@ impl AppCore {
         env.proxy_node_id = proxy_node_id;
         env.dock_icon = clean_opt(dock_icon);
         env.dock_label = clean_opt(dock_label);
+        env.dock_pinned = dock_pinned;
         self.store.update_environment(&env)?;
         env.running = self.is_running(&id);
         Ok(env)
@@ -612,6 +618,7 @@ impl AppCore {
                 custom_args.clone(),
                 None,
                 None,
+                false,
             )?);
         }
         Ok(out)
@@ -862,6 +869,7 @@ mod tests {
                 vec![],
                 Some("🦊".to_string()),
                 Some("狐狸号".to_string()),
+                true,
             )
             .unwrap_err();
         assert!(err.contains("设置页"), "unexpected error: {err}");
@@ -895,11 +903,13 @@ mod tests {
                 vec![],
                 Some("🦊".to_string()),
                 Some("狐狸号".to_string()),
+                true,
             )
             .unwrap();
         assert_eq!(env.browser_app_id, GLOBAL_FINGERPRINT_APP_ID);
         assert_eq!(env.dock_icon.as_deref(), Some("🦊"));
         assert_eq!(env.dock_label.as_deref(), Some("狐狸号"));
+        assert!(env.dock_pinned);
         let userdata = root.join("userdata");
         std::fs::create_dir_all(&userdata).unwrap();
         let chrome_env = core
@@ -913,9 +923,11 @@ mod tests {
                 vec![],
                 None,
                 None,
+                false,
             )
             .unwrap();
         assert_eq!(chrome_env.browser_app_id, GLOBAL_CHROME_APP_ID);
+        assert!(!chrome_env.dock_pinned);
 
         // Changing the global path re-registers under the same fixed id, so
         // the existing environment follows without being edited.
@@ -973,6 +985,7 @@ mod tests {
             running: false,
             dock_icon: None,
             dock_label: None,
+            dock_pinned: false,
         };
         core.store.insert_environment(&env).unwrap();
 

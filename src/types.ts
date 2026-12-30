@@ -39,6 +39,8 @@ export interface Environment {
   dockIcon: string | null;
   /** 停靠栏标题；null = 用环境名 */
   dockLabel: string | null;
+  /** 锁定到停靠栏：未打开时也显示，可从停靠栏直接打开；未锁定只在打开后出现 */
+  dockPinned: boolean;
 }
 
 export interface ProxyPool {

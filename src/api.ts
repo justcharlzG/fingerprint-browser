@@ -38,18 +38,18 @@ export const api = {
     timezone: string | null; language: string | null;
     screenWidth: number | null; screenHeight: number | null;
     startupUrl: string | null; customArgs: string[];
-    dockIcon: string | null; dockLabel: string | null;
+    dockIcon: string | null; dockLabel: string | null; dockPinned: boolean;
   }) => call<Environment>("create_fingerprint_env", a),
   addChromeEnv: (a: {
     name: string; groupName: string; browserAppId?: string | null; userDataDir: string;
     proxyNodeId: string | null; startupUrl: string | null; customArgs: string[];
-    dockIcon: string | null; dockLabel: string | null;
+    dockIcon: string | null; dockLabel: string | null; dockPinned: boolean;
   }) => call<Environment>("add_chrome_env", a),
   updateEnvironment: (a: {
     id: string; name: string; groupName: string; note: string;
     browserAppId?: string | null; customArgs: string[];
     startupUrl: string | null; proxyNodeId: string | null;
-    dockIcon: string | null; dockLabel: string | null;
+    dockIcon: string | null; dockLabel: string | null; dockPinned: boolean;
   }) => call<Environment>("update_environment", a),
   deleteEnvironment: (id: string, deleteProfile: boolean) =>
     call<void>("delete_environment", { id, deleteProfile }),
@@ -105,7 +105,7 @@ export const api = {
   syncRandomNumber: (min: number, max: number) =>
     call<void>("sync_random_number", { min, max }),
 
-  // ---- 停靠栏 Dock（只显示已打开的浏览器，点击置前，不启动） ----
+  // ---- 停靠栏 Dock（显示已打开的 + 锁定的浏览器；运行中点击置前，锁定未运行点击打开） ----
   focusEnvironment: (id: string) => call<void>("focus_environment", { id }),
   openDock: (position?: string | null, resizeOnly = false) =>
     call<void>("open_dock", { position: position ?? null, resizeOnly }),
@@ -154,7 +154,7 @@ const mockEnvs: Environment[] = [
     customArgs: [], startupUrl: "https://example.com", proxyNodeId: "node-jp",
     seed: 1111, screenWidth: 1512, screenHeight: 982, timezone: "Asia/Tokyo",
     language: "ja-JP", exitCountry: "JP", createdAt: now - 86400_000,
-    lastLaunchedAt: now - 3600_000, running: true, dockIcon: "🦊", dockLabel: "狐狸号",
+    lastLaunchedAt: now - 3600_000, running: true, dockIcon: "🦊", dockLabel: "狐狸号", dockPinned: true,
   },
   {
     id: "env-2", name: "旧 Chrome 环境", groupName: "日常", note: "已有 userdata", kind: "chrome",
@@ -162,7 +162,7 @@ const mockEnvs: Environment[] = [
     customArgs: ["--disable-features=Translate"], startupUrl: null, proxyNodeId: "node-hk",
     seed: null, screenWidth: null, screenHeight: null, timezone: null,
     language: null, exitCountry: null, createdAt: now - 172800_000,
-    lastLaunchedAt: null, running: false, dockIcon: null, dockLabel: null,
+    lastLaunchedAt: null, running: false, dockIcon: null, dockLabel: null, dockPinned: false,
   },
 ];
 
@@ -217,7 +217,7 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
         timezone: a.timezone ?? null, language: a.language ?? null,
         exitCountry: a.exitCountry ?? null, createdAt: Date.now(),
         lastLaunchedAt: null, running: false,
-        dockIcon: a.dockIcon ?? null, dockLabel: a.dockLabel ?? null,
+        dockIcon: a.dockIcon ?? null, dockLabel: a.dockLabel ?? null, dockPinned: a.dockPinned ?? false,
       };
       mockEnvs.push(env); return clone(env);
     }
@@ -229,7 +229,7 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
         proxyNodeId: a.proxyNodeId ?? null, seed: null, screenWidth: null,
         screenHeight: null, timezone: null, language: null, exitCountry: null,
         createdAt: Date.now(), lastLaunchedAt: null, running: false,
-        dockIcon: a.dockIcon ?? null, dockLabel: a.dockLabel ?? null,
+        dockIcon: a.dockIcon ?? null, dockLabel: a.dockLabel ?? null, dockPinned: a.dockPinned ?? false,
       };
       mockEnvs.push(env); return clone(env);
     }
@@ -240,7 +240,7 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
         name: a.name, groupName: a.groupName, note: a.note,
         browserAppId: a.browserAppId ?? env.browserAppId, customArgs: a.customArgs,
         startupUrl: a.startupUrl, proxyNodeId: a.proxyNodeId,
-        dockIcon: a.dockIcon ?? null, dockLabel: a.dockLabel ?? null,
+        dockIcon: a.dockIcon ?? null, dockLabel: a.dockLabel ?? null, dockPinned: a.dockPinned ?? false,
       });
       return clone(env);
     }
@@ -278,7 +278,7 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
           proxyNodeId: (a.proxyNodeIds as (string | null)[])[i] ?? null,
           seed: null, screenWidth: null, screenHeight: null, timezone: null,
           language: null, exitCountry: null, createdAt: Date.now(),
-          lastLaunchedAt: null, running: false, dockIcon: null, dockLabel: null,
+          lastLaunchedAt: null, running: false, dockIcon: null, dockLabel: null, dockPinned: false,
         }),
       );
       mockEnvs.push(...created);

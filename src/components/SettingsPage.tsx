@@ -285,7 +285,7 @@ export default function SettingsPage(props: Props) {
               <input className="mono" value={form.exitCheckUrl}
                 onChange={(e) => setForm({ ...form, exitCheckUrl: e.target.value })} />
             </Field>
-            <Field label="停靠栏位置" hint="常驻置顶窄条，只显示已打开的浏览器，点图标置前切换；改完保存后重新打开停靠栏生效">
+            <Field label="停靠栏位置" hint="常驻置顶窄条，显示已打开的和锁定到停靠栏的浏览器，点图标置前/打开；改完保存后重新打开停靠栏生效">
               <select value={form.dockPosition ?? "left"}
                 onChange={(e) => setForm({ ...form, dockPosition: e.target.value as Settings["dockPosition"] })}>
                 <option value="left">左侧竖排</option>

@@ -245,8 +245,9 @@ function ArgsField(props: {
 }
 
 function DockFields(props: {
-  icon: string; label: string;
+  icon: string; label: string; pinned: boolean;
   onIcon: (v: string) => void; onLabel: (v: string) => void;
+  onPinned: (v: boolean) => void;
 }) {
   return (
     <>
@@ -257,6 +258,13 @@ function DockFields(props: {
       <Field label="停靠栏标题" hint="留空用环境名">
         <input value={props.label} onChange={(e) => props.onLabel(e.target.value)}
           placeholder="如 狐狸号" maxLength={12} />
+      </Field>
+      <Field label="锁定到停靠栏" hint="未锁定只在打开后出现在停靠栏">
+        <label className="check-item">
+          <input type="checkbox" checked={props.pinned}
+            onChange={(e) => props.onPinned(e.target.checked)} />
+          未打开时也显示，可从停靠栏直接打开
+        </label>
       </Field>
     </>
   );
@@ -273,6 +281,7 @@ function FingerprintForm(props: Props & { onClose: () => void }) {
   const [argsText, setArgsText] = useState("");
   const [dockIcon, setDockIcon] = useState("");
   const [dockLabel, setDockLabel] = useState("");
+  const [dockPinned, setDockPinned] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const preset = COUNTRY_PRESETS.find((c) => c.code === country);
@@ -289,7 +298,7 @@ function FingerprintForm(props: Props & { onClose: () => void }) {
         screenWidth: w, screenHeight: h,
         startupUrl: startupUrl.trim() || null,
         customArgs: parseLaunchArgs(argsText).args,
-        dockIcon: dockIcon.trim() || null, dockLabel: dockLabel.trim() || null,
+        dockIcon: dockIcon.trim() || null, dockLabel: dockLabel.trim() || null, dockPinned,
       });
       await reload();
       notify("ok", `指纹环境「${name.trim()}」已创建，种子已固定生成`);
@@ -323,7 +332,8 @@ function FingerprintForm(props: Props & { onClose: () => void }) {
           </select>
         </Field>
         <Field label="启动页 URL"><input value={startupUrl} onChange={(e) => setStartupUrl(e.target.value)} placeholder="https://…" /></Field>
-        <DockFields icon={dockIcon} label={dockLabel} onIcon={setDockIcon} onLabel={setDockLabel} />
+        <DockFields icon={dockIcon} label={dockLabel} pinned={dockPinned}
+          onIcon={setDockIcon} onLabel={setDockLabel} onPinned={setDockPinned} />
       </div>
       <ArgsField value={argsText} onChange={setArgsText} />
       <div className="modal-actions">
@@ -344,6 +354,7 @@ function ChromeForm(props: Props & { onClose: () => void }) {
   const [argsText, setArgsText] = useState("");
   const [dockIcon, setDockIcon] = useState("");
   const [dockLabel, setDockLabel] = useState("");
+  const [dockPinned, setDockPinned] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function chooseDir() {
@@ -366,7 +377,7 @@ function ChromeForm(props: Props & { onClose: () => void }) {
         userDataDir: userDataDir.trim(), proxyNodeId,
         startupUrl: startupUrl.trim() || null,
         customArgs: parseLaunchArgs(argsText).args,
-        dockIcon: dockIcon.trim() || null, dockLabel: dockLabel.trim() || null,
+        dockIcon: dockIcon.trim() || null, dockLabel: dockLabel.trim() || null, dockPinned,
       });
       await reload();
       notify("ok", "Chrome 环境已添加，登录态原样保留");
@@ -399,7 +410,8 @@ function ChromeForm(props: Props & { onClose: () => void }) {
       </Field>
       <div className="form-grid">
         <Field label="启动页 URL"><input value={startupUrl} onChange={(e) => setStartupUrl(e.target.value)} placeholder="https://…" /></Field>
-        <DockFields icon={dockIcon} label={dockLabel} onIcon={setDockIcon} onLabel={setDockLabel} />
+        <DockFields icon={dockIcon} label={dockLabel} pinned={dockPinned}
+          onIcon={setDockIcon} onLabel={setDockLabel} onPinned={setDockPinned} />
       </div>
       <ArgsField value={argsText} onChange={setArgsText} />
       <div className="modal-actions">
@@ -538,6 +550,7 @@ function EditForm(props: Props & { env: Environment; onClose: () => void }) {
   const [startupUrl, setStartupUrl] = useState(env.startupUrl ?? "");
   const [dockIcon, setDockIcon] = useState(env.dockIcon ?? "");
   const [dockLabel, setDockLabel] = useState(env.dockLabel ?? "");
+  const [dockPinned, setDockPinned] = useState(env.dockPinned);
   const [argsText, setArgsText] = useState(env.customArgs.join("\n"));
   const [busy, setBusy] = useState(false);
 
@@ -549,7 +562,7 @@ function EditForm(props: Props & { env: Environment; onClose: () => void }) {
         id: env.id, name: name.trim(), groupName: groupName.trim(), note,
         customArgs: parseLaunchArgs(argsText).args,
         startupUrl: startupUrl.trim() || null, proxyNodeId,
-        dockIcon: dockIcon.trim() || null, dockLabel: dockLabel.trim() || null,
+        dockIcon: dockIcon.trim() || null, dockLabel: dockLabel.trim() || null, dockPinned,
       });
       await reload();
       notify("ok", "环境已更新");
@@ -575,7 +588,8 @@ function EditForm(props: Props & { env: Environment; onClose: () => void }) {
         </Field>
         <Field label="启动页 URL"><input value={startupUrl} onChange={(e) => setStartupUrl(e.target.value)} /></Field>
         <Field label="备注"><input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
-        <DockFields icon={dockIcon} label={dockLabel} onIcon={setDockIcon} onLabel={setDockLabel} />
+        <DockFields icon={dockIcon} label={dockLabel} pinned={dockPinned}
+          onIcon={setDockIcon} onLabel={setDockLabel} onPinned={setDockPinned} />
       </div>
       <ArgsField value={argsText} onChange={setArgsText} />
       <div className="modal-actions">

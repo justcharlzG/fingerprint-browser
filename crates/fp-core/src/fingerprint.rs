@@ -199,6 +199,7 @@ mod tests {
             running: false,
             dock_icon: None,
             dock_label: None,
+            dock_pinned: false,
         }
     }
 

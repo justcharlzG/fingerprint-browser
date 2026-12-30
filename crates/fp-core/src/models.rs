@@ -60,6 +60,10 @@ pub struct Environment {
     /// Dock title; None/empty = use the environment name.
     #[serde(default)]
     pub dock_label: Option<String>,
+    /// Pinned to the dock: shown even when not running, click launches it.
+    /// Unpinned envs only appear in the dock while running.
+    #[serde(default)]
+    pub dock_pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

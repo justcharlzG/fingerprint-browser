@@ -31,6 +31,7 @@ fn env_from_row(r: &Row) -> rusqlite::Result<Environment> {
         running: false,
         dock_icon: r.get("dock_icon")?,
         dock_label: r.get("dock_label")?,
+        dock_pinned: r.get::<_, Option<i64>>("dock_pinned")?.unwrap_or(0) != 0,
     })
 }
 
@@ -74,7 +75,8 @@ impl Store {
                proxy_node_id TEXT, seed INTEGER, screen_width INTEGER,
                screen_height INTEGER, timezone TEXT, language TEXT,
                exit_country TEXT, created_at INTEGER NOT NULL,
-               last_launched_at INTEGER, dock_icon TEXT, dock_label TEXT);
+               last_launched_at INTEGER, dock_icon TEXT, dock_label TEXT,
+               dock_pinned INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS proxy_pools(
                id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
                subscription_url TEXT, updated_at INTEGER);
@@ -95,6 +97,10 @@ impl Store {
                 [],
             );
         }
+        let _ = conn.execute(
+            "ALTER TABLE environments ADD COLUMN dock_pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -223,13 +229,14 @@ impl Store {
     pub fn insert_environment(&self, e: &Environment) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO environments(id,name,group_name,note,kind,browser_app_id,user_data_dir,custom_args,startup_url,proxy_node_id,seed,screen_width,screen_height,timezone,language,exit_country,created_at,last_launched_at,dock_icon,dock_label)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            "INSERT INTO environments(id,name,group_name,note,kind,browser_app_id,user_data_dir,custom_args,startup_url,proxy_node_id,seed,screen_width,screen_height,timezone,language,exit_country,created_at,last_launched_at,dock_icon,dock_label,dock_pinned)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
             params![
                 e.id, e.name, e.group_name, e.note, e.kind, e.browser_app_id, e.user_data_dir,
                 serde_json::to_string(&e.custom_args).unwrap(), e.startup_url, e.proxy_node_id,
                 e.seed, e.screen_width, e.screen_height, e.timezone, e.language,
-                e.exit_country, e.created_at, e.last_launched_at, e.dock_icon, e.dock_label
+                e.exit_country, e.created_at, e.last_launched_at, e.dock_icon, e.dock_label,
+                e.dock_pinned as i64
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -238,11 +245,11 @@ impl Store {
     pub fn update_environment(&self, e: &Environment) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE environments SET name=?2,group_name=?3,note=?4,browser_app_id=?5,custom_args=?6,startup_url=?7,proxy_node_id=?8,dock_icon=?9,dock_label=?10 WHERE id=?1",
+            "UPDATE environments SET name=?2,group_name=?3,note=?4,browser_app_id=?5,custom_args=?6,startup_url=?7,proxy_node_id=?8,dock_icon=?9,dock_label=?10,dock_pinned=?11 WHERE id=?1",
             params![
                 e.id, e.name, e.group_name, e.note, e.browser_app_id,
                 serde_json::to_string(&e.custom_args).unwrap(), e.startup_url, e.proxy_node_id,
-                e.dock_icon, e.dock_label
+                e.dock_icon, e.dock_label, e.dock_pinned as i64
             ],
         )
         .map_err(|e| e.to_string())?;
