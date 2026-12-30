@@ -105,10 +105,10 @@ export const api = {
   syncRandomNumber: (min: number, max: number) =>
     call<void>("sync_random_number", { min, max }),
 
-  // ---- 停靠栏 Dock ----
+  // ---- 停靠栏 Dock（只显示已打开的浏览器，点击置前，不启动） ----
   focusEnvironment: (id: string) => call<void>("focus_environment", { id }),
-  openDock: (position?: string | null) =>
-    call<void>("open_dock", { position: position ?? null }),
+  openDock: (position?: string | null, resizeOnly = false) =>
+    call<void>("open_dock", { position: position ?? null, resizeOnly }),
   closeDock: () => call<void>("close_dock"),
   dockIsOpen: () => call<boolean>("dock_is_open"),
   showMainWindow: () => call<void>("show_main_window"),

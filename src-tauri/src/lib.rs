@@ -311,15 +311,26 @@ fn dock_is_open(app: AppHandle) -> bool {
 }
 
 /// Open (or reposition) the always-on-top dock strip. `position` is
-/// "left" | "top"; omitted = the saved Settings dockPosition.
+/// "left" | "top"; omitted = the saved Settings dockPosition. The dock only
+/// shows running browsers, so the strip length follows the running count.
+/// `resize_only` (dock polling saw the running count change) just resizes /
+/// moves the existing window without reloading it or stealing focus.
 #[tauri::command]
-fn open_dock(app: AppHandle, state: Core, position: Option<String>) -> Result<(), String> {
+fn open_dock(
+    app: AppHandle,
+    state: Core,
+    position: Option<String>,
+    resize_only: Option<bool>,
+) -> Result<(), String> {
     let (position, env_count) = {
         let core = lock(&state);
         let pos = position
             .filter(|p| p == "left" || p == "top")
             .unwrap_or_else(|| core.get_settings().dock_position);
-        let count = core.list_environments().map(|v| v.len()).unwrap_or(0);
+        let count = core
+            .list_environments()
+            .map(|v| v.iter().filter(|e| e.running).count())
+            .unwrap_or(0);
         (pos, count)
     };
     // Logical screen geometry of the primary monitor (fallback 1440x900).
@@ -346,9 +357,11 @@ fn open_dock(app: AppHandle, state: Core, position: Option<String>) -> Result<()
     if let Some(existing) = app.get_webview_window("dock") {
         let _ = existing.set_size(LogicalSize::new(width, height));
         let _ = existing.set_position(LogicalPosition::new(x, y));
-        let _ = existing.eval(format!("location.search = '?dock=1&pos={position}'"));
-        let _ = existing.show();
-        let _ = existing.set_focus();
+        if resize_only != Some(true) {
+            let _ = existing.eval(format!("location.search = '?dock=1&pos={position}'"));
+            let _ = existing.show();
+            let _ = existing.set_focus();
+        }
         return Ok(());
     }
     WebviewWindowBuilder::new(

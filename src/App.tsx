@@ -128,7 +128,7 @@ export default function App() {
         <span className="toolbar-spacer" />
         <button
           className={`btn btn-sm ${dockOpen ? "btn-primary" : ""}`}
-          title="常驻置顶停靠栏：点图标切换/启动各环境浏览器（位置在设置页改）"
+          title="常驻置顶停靠栏：只显示已打开的浏览器，点图标置前切换（位置在设置页改）"
           onClick={toggleDock}
         >
           {dockOpen ? "关闭停靠栏" : "停靠栏"}
