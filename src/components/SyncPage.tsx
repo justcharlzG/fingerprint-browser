@@ -76,6 +76,7 @@ export default function SyncPage(props: Props) {
           <>
             <span className="ok-text">运行中</span>
             <span>主窗口「{envName(sync.masterId)}」→ 从窗口 {sync.followerIds.map(envName).join("、")}</span>
+            <span className={sync.eventsReceived > 0 ? "muted" : "warn"}>已采集事件 {sync.eventsReceived}{sync.eventsReceived === 0 ? "（在主窗口操作后仍为 0 说明采集通道异常）" : ""}</span>
             {sync.pausedIds.length > 0 && <span className="warn">已暂停：{sync.pausedIds.map(envName).join("、")}</span>}
             {sync.divergedIds.length > 0 && <span className="err-text">已偏离：{sync.divergedIds.map(envName).join("、")}（点一键对齐拉回）</span>}
           </>

@@ -1,7 +1,14 @@
 //! Multi-window synchronization v1 (DESIGN §8): master window events are
-//! captured by an injected script via CDP Runtime binding and replayed to
-//! follower windows with trusted CDP Input events. Element-anchor alignment
-//! is preferred over raw coordinates.
+//! captured by an injected script and replayed to follower windows with
+//! trusted CDP Input events. Element-anchor alignment is preferred over
+//! raw coordinates.
+//!
+//! Capture is dual-channel: the script POSTs each event to a loopback HTTP
+//! receiver (primary) and also calls the CDP Runtime binding (fallback).
+//! The fingerprint kernel's anti-detection patches can swallow Runtime
+//! domain events, so the binding alone silently captures nothing; the
+//! HTTP channel does not depend on CDP. Events carry a per-document id +
+//! sequence number and are deduplicated on arrival.
 
 use crate::fingerprint::WindowPlacement;
 use crate::launcher::LaunchOpts;
@@ -18,11 +25,25 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
-const CAPTURE_SCRIPT: &str = r#"
+const CAPTURE_SCRIPT_TEMPLATE: &str = r#"
 (() => {
+  // Endpoint lives on window so re-injection after a sync restart (new
+  // port) updates it even though the listeners are already installed.
+  window.__fpSyncEndpoint = 'http://127.0.0.1:__FP_PORT__/event';
   if (window.__fpSyncInstalled) return;
   window.__fpSyncInstalled = true;
-  const send = (e) => { try { window.__fpSync && window.__fpSync(JSON.stringify(e)); } catch (_) {} };
+  const docId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  let seq = 0;
+  const send = (e) => {
+    const payload = JSON.stringify({ ...e, doc: docId, seq: ++seq, ts: Date.now() });
+    try {
+      fetch(window.__fpSyncEndpoint, {
+        method: 'POST', body: payload, keepalive: true,
+        headers: { 'Content-Type': 'text/plain' },
+      }).catch(() => {});
+    } catch (_) {}
+    try { window.__fpSync && window.__fpSync(payload); } catch (_) {}
+  };
   const selectorOf = (el) => {
     if (!el || el.nodeType !== 1) return null;
     if (el.id) return '#' + CSS.escape(el.id);
@@ -82,6 +103,149 @@ const CAPTURE_SCRIPT: &str = r#"
   }, true);
 })();
 "#;
+
+fn capture_script(http_port: u16) -> String {
+    CAPTURE_SCRIPT_TEMPLATE.replace("__FP_PORT__", &http_port.to_string())
+}
+
+/// Deduplicates events arriving over both capture channels. Keyed by
+/// per-document id + sequence so a fresh page (seq restarting at 1) is
+/// not mistaken for duplicates of the previous page.
+#[derive(Default)]
+struct EventDeduper {
+    seen: HashSet<String>,
+}
+
+impl EventDeduper {
+    /// Returns true if the event is new and should be dispatched.
+    /// Events without doc/seq (e.g. navigation) always pass.
+    fn accept(&mut self, event: &Value) -> bool {
+        let (Some(doc), Some(seq)) = (
+            event.get("doc").and_then(|v| v.as_str()),
+            event.get("seq").and_then(|v| v.as_u64()),
+        ) else {
+            return true;
+        };
+        if self.seen.len() > 8192 {
+            // Duplicates arrive near-simultaneously on both channels;
+            // dropping old keys cannot resurrect a real duplicate.
+            self.seen.clear();
+        }
+        self.seen.insert(format!("{doc}:{seq}"))
+    }
+}
+
+const MAX_EVENT_BODY: usize = 64 * 1024;
+
+/// Parse an HTTP request head. Returns (method, path, content_length,
+/// header_len) or None if incomplete/invalid.
+fn parse_http_head(buf: &[u8]) -> Option<(String, String, usize, usize)> {
+    let text = std::str::from_utf8(buf).ok()?;
+    let head_end = text.find("\r\n\r\n")? + 4;
+    let mut lines = text[..head_end].lines();
+    let mut parts = lines.next()?.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().ok()?;
+            }
+        }
+    }
+    Some((method, path, content_length, head_end))
+}
+
+const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\n\
+    Access-Control-Allow-Methods: POST, OPTIONS\r\n\
+    Access-Control-Allow-Headers: Content-Type\r\n\
+    Access-Control-Allow-Private-Network: true\r\n";
+
+async fn handle_event_conn(
+    mut stream: tokio::net::TcpStream,
+    tx: mpsc::Sender<Value>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let head = loop {
+        if let Some(h) = parse_http_head(&buf) {
+            break h;
+        }
+        if buf.len() > 16 * 1024 {
+            return;
+        }
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read(&mut chunk),
+        )
+        .await
+        {
+            Ok(Ok(0)) | Err(_) => return,
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            Ok(Err(_)) => return,
+        }
+    };
+    let (method, path, content_length, head_len) = head;
+    let respond = |status: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\n{CORS_HEADERS}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        )
+    };
+    if method == "OPTIONS" {
+        let _ = stream.write_all(respond("204 No Content").as_bytes()).await;
+        return;
+    }
+    if method != "POST" || path != "/event" || content_length > MAX_EVENT_BODY {
+        let _ = stream.write_all(respond("404 Not Found").as_bytes()).await;
+        return;
+    }
+    while buf.len() < head_len + content_length {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.read(&mut chunk),
+        )
+        .await
+        {
+            Ok(Ok(0)) | Err(_) => return,
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            Ok(Err(_)) => return,
+        }
+    }
+    let body = &buf[head_len..head_len + content_length];
+    if let Ok(event) = serde_json::from_slice::<Value>(body) {
+        let _ = tx.try_send(event);
+    }
+    let _ = stream.write_all(respond("200 OK").as_bytes()).await;
+}
+
+/// Loopback-only HTTP receiver for captured master events. Returns the
+/// bound port; the accept loop runs as a task the session aborts on stop.
+async fn start_event_server(
+    tx: mpsc::Sender<Value>,
+    tasks: &mut Vec<JoinHandle<()>>,
+) -> Result<u16, String> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| format!("事件接收端启动失败: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .port();
+    tasks.push(tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let tx = tx.clone();
+                    tokio::spawn(handle_event_conn(stream, tx));
+                }
+                Err(_) => break,
+            }
+        }
+    }));
+    Ok(port)
+}
 
 pub struct CdpClient {
     next_id: AtomicU64,
@@ -209,6 +373,7 @@ pub struct SyncSession {
     follower_ids: Vec<String>,
     paused: Arc<Mutex<HashSet<String>>>,
     diverged: Arc<Mutex<Vec<String>>>,
+    events_received: Arc<AtomicU64>,
     clients: HashMap<String, Arc<CdpClient>>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -221,6 +386,7 @@ impl SyncSession {
             follower_ids: self.follower_ids.clone(),
             paused_ids: self.paused.lock().unwrap().iter().cloned().collect(),
             diverged_ids: self.diverged.lock().unwrap().clone(),
+            events_received: self.events_received.load(Ordering::SeqCst),
         }
     }
 }
@@ -441,22 +607,29 @@ impl AppCore {
                 client.call("Runtime.enable", json!({})).await?;
                 clients.insert(env_id.clone(), client);
             }
+            let paused: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+            let diverged: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let events_received = Arc::new(AtomicU64::new(0));
+            let mut tasks: Vec<JoinHandle<()>> = Vec::new();
+
+            // Unified captured-event channel: HTTP receiver (primary) and
+            // CDP binding (fallback) both feed the dispatcher below.
+            let (event_tx, mut event_rx) = mpsc::channel::<Value>(1024);
+            let http_port = start_event_server(event_tx.clone(), &mut tasks).await?;
+
             // Master capture injection.
             let master = clients[&master_id].clone();
-            master
+            let _ = master
                 .call("Runtime.addBinding", json!({ "name": "__fpSync" }))
-                .await?;
+                .await;
+            let script = capture_script(http_port);
             master
                 .call(
                     "Page.addScriptToEvaluateOnNewDocument",
-                    json!({ "source": CAPTURE_SCRIPT }),
+                    json!({ "source": script }),
                 )
                 .await?;
-            let _ = master.evaluate(CAPTURE_SCRIPT).await;
-
-            let paused: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
-            let diverged: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-            let mut tasks: Vec<JoinHandle<()>> = Vec::new();
+            let _ = master.evaluate(&script).await;
 
             // Per-follower serialized replay workers.
             let mut senders: HashMap<String, mpsc::Sender<Value>> = HashMap::new();
@@ -476,9 +649,28 @@ impl AppCore {
                 }));
             }
 
-            // Master event pump.
-            let mut master_events = master.events.subscribe();
+            // Dispatcher: dedupe dual-channel events, count captured
+            // events, fan out to follower replay workers.
             let senders_c = senders.clone();
+            let counter = events_received.clone();
+            tasks.push(tokio::spawn(async move {
+                let mut deduper = EventDeduper::default();
+                while let Some(event) = event_rx.recv().await {
+                    if !deduper.accept(&event) {
+                        continue;
+                    }
+                    if event.get("seq").is_some() {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }
+                    for tx in senders_c.values() {
+                        let _ = tx.try_send(event.clone());
+                    }
+                }
+            }));
+
+            // CDP-side pump: binding fallback + navigation events.
+            let mut master_events = master.events.subscribe();
+            let event_tx_c = event_tx.clone();
             tasks.push(tokio::spawn(async move {
                 loop {
                     match master_events.recv().await {
@@ -506,9 +698,7 @@ impl AppCore {
                                 _ => None,
                             };
                             if let Some(event) = event {
-                                for tx in senders_c.values() {
-                                    let _ = tx.try_send(event.clone());
-                                }
+                                let _ = event_tx_c.try_send(event);
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -550,6 +740,7 @@ impl AppCore {
                 follower_ids: follower_ids.clone(),
                 paused,
                 diverged,
+                events_received,
                 clients,
                 tasks,
             })
@@ -664,5 +855,44 @@ impl AppCore {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deduper_drops_dual_channel_duplicates() {
+        let mut d = EventDeduper::default();
+        let e = json!({ "type": "mousedown", "doc": "a", "seq": 1 });
+        assert!(d.accept(&e));
+        assert!(!d.accept(&e)); // same event via second channel
+        assert!(d.accept(&json!({ "type": "mouseup", "doc": "a", "seq": 2 })));
+        // New page: seq restarts but doc differs, must not be dropped.
+        assert!(d.accept(&json!({ "type": "mousedown", "doc": "b", "seq": 1 })));
+        // Navigation events carry no seq and always pass.
+        assert!(d.accept(&json!({ "type": "navigate", "url": "https://x" })));
+    }
+
+    #[test]
+    fn http_head_parsing() {
+        let req = b"POST /event HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Type: text/plain\r\nContent-Length: 16\r\n\r\n{\"type\":\"wheel\"}";
+        let (method, path, len, head_len) = parse_http_head(req).unwrap();
+        assert_eq!(method, "POST");
+        assert_eq!(path, "/event");
+        assert_eq!(len, 16);
+        assert_eq!(&req[head_len..head_len + len], b"{\"type\":\"wheel\"}");
+        assert!(parse_http_head(b"POST /event HTTP/1.1\r\n").is_none());
+        let (m, _, _, _) =
+            parse_http_head(b"OPTIONS /event HTTP/1.1\r\nOrigin: https://x\r\n\r\n").unwrap();
+        assert_eq!(m, "OPTIONS");
+    }
+
+    #[test]
+    fn capture_script_embeds_port() {
+        let s = capture_script(45678);
+        assert!(s.contains("http://127.0.0.1:45678/event"));
+        assert!(!s.contains("__FP_PORT__"));
     }
 }
