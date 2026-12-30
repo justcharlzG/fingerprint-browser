@@ -479,6 +479,102 @@ impl AppCore {
         Ok(())
     }
 
+    /// Leftover profile directories under <data_dir>/profiles/ that no
+    /// existing environment references (environment deleted, directory kept).
+    pub fn list_orphan_profiles(&self) -> Result<Vec<OrphanProfile>, String> {
+        let settings = self.get_settings();
+        let profiles_dir = Path::new(&settings.data_dir).join("profiles");
+        if !profiles_dir.is_dir() {
+            return Ok(vec![]);
+        }
+        // Referenced dirs, both as stored and canonicalized, so a symlinked
+        // or differently-spelled path still protects its directory.
+        let mut referenced: HashSet<PathBuf> = HashSet::new();
+        for env in self.store.list_environments()? {
+            let p = PathBuf::from(&env.user_data_dir);
+            if let Ok(canon) = std::fs::canonicalize(&p) {
+                referenced.insert(canon);
+            }
+            referenced.insert(p);
+        }
+        let mut out = Vec::new();
+        let entries = std::fs::read_dir(&profiles_dir).map_err(|e| e.to_string())?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // Only real subdirectories; never follow symlinks.
+            let is_real_dir = entry
+                .file_type()
+                .map(|t| t.is_dir() && !t.is_symlink())
+                .unwrap_or(false);
+            if !is_real_dir {
+                continue;
+            }
+            let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if referenced.contains(&path) || referenced.contains(&canon) {
+                continue;
+            }
+            let modified_at = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64);
+            out.push(OrphanProfile {
+                size_bytes: importer::dir_size(&path),
+                path: path.to_string_lossy().to_string(),
+                modified_at,
+            });
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(out)
+    }
+
+    /// Delete every orphan profile directory. Only directories computed by
+    /// list_orphan_profiles are touched, re-validated immediately before
+    /// removal: direct child of profiles/, deep enough, not a symlink.
+    pub fn delete_orphan_profiles(&self) -> Result<CleanupResult, String> {
+        let settings = self.get_settings();
+        let profiles_dir = Path::new(&settings.data_dir).join("profiles");
+        let profiles_canon =
+            std::fs::canonicalize(&profiles_dir).unwrap_or_else(|_| profiles_dir.clone());
+        let orphans = self.list_orphan_profiles()?;
+        let mut deleted_count: i64 = 0;
+        let mut freed_bytes: i64 = 0;
+        let mut failures: Vec<String> = Vec::new();
+        for orphan in orphans {
+            let path = Path::new(&orphan.path);
+            let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            let safe = path.components().count() >= 4
+                && canon.parent() == Some(profiles_canon.as_path())
+                && !std::fs::symlink_metadata(path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(true);
+            if !safe {
+                failures.push(format!("跳过不安全的路径: {}", orphan.path));
+                continue;
+            }
+            match std::fs::remove_dir_all(path) {
+                Ok(()) => {
+                    deleted_count += 1;
+                    freed_bytes += orphan.size_bytes;
+                }
+                Err(e) => failures.push(format!("{}: {e}", orphan.path)),
+            }
+        }
+        if failures.is_empty() {
+            Ok(CleanupResult {
+                deleted_count,
+                freed_bytes,
+            })
+        } else {
+            Err(format!(
+                "已删除 {deleted_count} 个残留目录，{} 个失败：{}",
+                failures.len(),
+                failures.join("；")
+            ))
+        }
+    }
+
     pub fn scan_userdata(&self, parent_dir: &str) -> Result<Vec<UserDataCandidate>, String> {
         let parent = Path::new(parent_dir);
         if !parent.is_dir() {
@@ -840,6 +936,61 @@ mod tests {
 
         // Global apps cannot be deleted.
         assert!(core.delete_browser_app(GLOBAL_FINGERPRINT_APP_ID).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn orphan_profiles_list_and_delete_only_orphans() {
+        let root = temp_dir("orphan");
+        let core = AppCore::new(root.join("data")).unwrap();
+        let profiles = root.join("data").join("profiles");
+        let referenced = profiles.join("referenced-env");
+        let orphan = profiles.join("orphan-env");
+        std::fs::create_dir_all(&referenced).unwrap();
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(referenced.join("keep.txt"), b"keep").unwrap();
+        std::fs::write(orphan.join("junk.txt"), vec![0u8; 100]).unwrap();
+
+        let env = Environment {
+            id: "referenced-env".to_string(),
+            name: "keep".to_string(),
+            group_name: String::new(),
+            note: String::new(),
+            kind: "fingerprint".to_string(),
+            browser_app_id: GLOBAL_FINGERPRINT_APP_ID.to_string(),
+            user_data_dir: referenced.to_string_lossy().to_string(),
+            custom_args: vec![],
+            startup_url: None,
+            proxy_node_id: None,
+            seed: Some(1),
+            screen_width: None,
+            screen_height: None,
+            timezone: None,
+            language: None,
+            exit_country: None,
+            created_at: now_ms(),
+            last_launched_at: None,
+            running: false,
+            dock_icon: None,
+            dock_label: None,
+        };
+        core.store.insert_environment(&env).unwrap();
+
+        let orphans = core.list_orphan_profiles().unwrap();
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].path, orphan.to_string_lossy().to_string());
+        assert_eq!(orphans[0].size_bytes, 100);
+        assert!(orphans[0].modified_at.is_some());
+
+        let result = core.delete_orphan_profiles().unwrap();
+        assert_eq!(result.deleted_count, 1);
+        assert_eq!(result.freed_bytes, 100);
+        assert!(!orphan.exists(), "orphan directory must be deleted");
+        assert!(
+            referenced.join("keep.txt").is_file(),
+            "referenced profile must survive cleanup"
+        );
+        assert!(core.list_orphan_profiles().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

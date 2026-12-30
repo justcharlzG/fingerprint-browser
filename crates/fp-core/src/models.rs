@@ -121,6 +121,25 @@ pub struct UserDataCandidate {
     pub already_added: bool,
 }
 
+/// A leftover profile directory under <data_dir>/profiles/ that no existing
+/// environment references (e.g. the environment was deleted but its profile
+/// directory was kept).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanProfile {
+    pub path: String,
+    pub size_bytes: i64,
+    /// Directory mtime in epoch milliseconds; None if unreadable.
+    pub modified_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupResult {
+    pub deleted_count: i64,
+    pub freed_bytes: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {

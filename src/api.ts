@@ -5,7 +5,9 @@ import {
   GLOBAL_CHROME_APP_ID,
   GLOBAL_FINGERPRINT_APP_ID,
   type BrowserApp,
+  CleanupResult,
   Environment,
+  OrphanProfile,
   ProxyNode,
   ProxyPool,
   Settings,
@@ -51,6 +53,8 @@ export const api = {
   }) => call<Environment>("update_environment", a),
   deleteEnvironment: (id: string, deleteProfile: boolean) =>
     call<void>("delete_environment", { id, deleteProfile }),
+  listOrphanProfiles: () => call<OrphanProfile[]>("list_orphan_profiles"),
+  deleteOrphanProfiles: () => call<CleanupResult>("delete_orphan_profiles"),
   launchEnvironment: (id: string) => call<void>("launch_environment", { id }),
   stopEnvironment: (id: string) => call<void>("stop_environment", { id }),
   scanUserdata: (parentDir: string) =>
@@ -245,6 +249,10 @@ async function mockCall(name: string, args?: Args): Promise<unknown> {
       if (i >= 0) mockEnvs.splice(i, 1);
       return undefined;
     }
+    case "list_orphan_profiles":
+      return clone([] satisfies OrphanProfile[]);
+    case "delete_orphan_profiles":
+      return clone({ deletedCount: 0, freedBytes: 0 } satisfies CleanupResult);
     case "launch_environment": {
       const env = mockEnvs.find((e) => e.id === a.id);
       if (env) { env.running = true; env.lastLaunchedAt = Date.now(); }

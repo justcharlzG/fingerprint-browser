@@ -114,6 +114,16 @@ fn delete_environment(state: Core, id: String, delete_profile: bool) -> Result<(
 }
 
 #[tauri::command]
+fn list_orphan_profiles(state: Core) -> Result<Vec<OrphanProfile>, String> {
+    lock(&state).list_orphan_profiles()
+}
+
+#[tauri::command]
+fn delete_orphan_profiles(state: Core) -> Result<CleanupResult, String> {
+    lock(&state).delete_orphan_profiles()
+}
+
+#[tauri::command]
 fn launch_environment(state: Core, id: String) -> Result<(), String> {
     lock(&state).launch_environment(&id)
 }
@@ -415,6 +425,8 @@ pub fn run() {
             add_chrome_env,
             update_environment,
             delete_environment,
+            list_orphan_profiles,
+            delete_orphan_profiles,
             launch_environment,
             stop_environment,
             scan_userdata,

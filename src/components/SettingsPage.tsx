@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { confirmDialog, errText, pickApp } from "../lib";
+import { confirmDialog, errText, formatBytes, formatTime, pickApp } from "../lib";
 import {
   DEFAULT_CHROME_APP_PATH, DEFAULT_FINGERPRINT_APP_PATH,
   GLOBAL_CHROME_APP_ID, GLOBAL_FINGERPRINT_APP_ID,
-  type BrowserApp, type BrowserAppKind, type Settings,
+  type BrowserApp, type BrowserAppKind, type OrphanProfile, type Settings,
 } from "../types";
 import { Empty, Field, Modal, type Notify } from "./ui";
 
@@ -30,6 +30,7 @@ export default function SettingsPage(props: Props) {
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<Settings | null>(null);
+  const [orphans, setOrphans] = useState<OrphanProfile[] | null>(null);
 
   useEffect(() => {
     if (settings) setForm({ ...settings });
@@ -66,6 +67,39 @@ export default function SettingsPage(props: Props) {
       }),
       "设置已保存，全局浏览器已生效",
     );
+  }
+
+  async function scanOrphans() {
+    setBusy(true);
+    try {
+      setOrphans(await api.listOrphanProfiles());
+    } catch (e) {
+      notify("err", errText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteOrphans() {
+    if (!orphans || orphans.length === 0) return;
+    const total = orphans.reduce((s, o) => s + o.sizeBytes, 0);
+    const ok = await confirmDialog(
+      `删除全部 ${orphans.length} 个残留目录（共 ${formatBytes(total)}）？\n\n` +
+        "这些目录不属于任何现存环境（多为删除环境时保留下来的 profile），" +
+        "里面的登录态会一并清除，删除后不可恢复。现存环境的目录不会被动。",
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const r = await api.deleteOrphanProfiles();
+      notify("ok", `已删除 ${r.deletedCount} 个残留目录，释放 ${formatBytes(r.freedBytes)}`);
+      setOrphans(await api.listOrphanProfiles());
+    } catch (e) {
+      notify("err", errText(e));
+      try { setOrphans(await api.listOrphanProfiles()); } catch { /* keep stale list */ }
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function detectGlobals() {
@@ -283,6 +317,50 @@ export default function SettingsPage(props: Props) {
       ) : (
         <Empty text="设置加载中…" />
       )}
+
+      <div className="toolbar" style={{ marginTop: 24 }}>
+        <strong>残留目录清理</strong>
+        <span className="muted">
+          删除环境时保留下来的 profile 目录不属于任何现存环境，在这里扫描并一并删掉
+        </span>
+      </div>
+      <section className="card">
+        <div className="row">
+          <button className="btn" disabled={busy} onClick={scanOrphans}>
+            扫描残留目录
+          </button>
+          {orphans !== null &&
+            (orphans.length === 0 ? (
+              <span className="ok-text">没有残留目录</span>
+            ) : (
+              <>
+                <span className="warn">
+                  发现 {orphans.length} 个残留目录，共{" "}
+                  {formatBytes(orphans.reduce((s, o) => s + o.sizeBytes, 0))}
+                </span>
+                <button className="btn btn-danger" disabled={busy} onClick={deleteOrphans}>
+                  删除全部残留目录
+                </button>
+              </>
+            ))}
+        </div>
+        {orphans !== null && orphans.length > 0 && (
+          <table className="table" style={{ marginTop: 12 }}>
+            <thead>
+              <tr><th>目录</th><th>大小</th><th>最后修改</th></tr>
+            </thead>
+            <tbody>
+              {orphans.map((o) => (
+                <tr key={o.path}>
+                  <td className="mono small">{o.path}</td>
+                  <td>{formatBytes(o.sizeBytes)}</td>
+                  <td>{formatTime(o.modifiedAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
 
       {adding && <AddApp {...props} onClose={() => setAdding(false)} />}
     </div>

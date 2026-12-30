@@ -22,7 +22,7 @@ fn profile_count(dir: &Path) -> i64 {
     count
 }
 
-fn dir_size(dir: &Path) -> i64 {
+pub(crate) fn dir_size(dir: &Path) -> i64 {
     let mut total: i64 = 0;
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {

@@ -94,6 +94,17 @@ export interface UserDataCandidate {
   alreadyAdded: boolean;
 }
 
+export interface OrphanProfile {
+  path: string;
+  sizeBytes: number;
+  modifiedAt: number | null;
+}
+
+export interface CleanupResult {
+  deletedCount: number;
+  freedBytes: number;
+}
+
 export interface SyncStatus {
   active: boolean;
   masterId: string | null;
