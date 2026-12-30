@@ -102,9 +102,12 @@ jobs:
           touch "$dmg_stage/.metadata_never_index"
 
           dmg_out="$dmg_dir/fingerprint-browser-macos-universal.dmg"
+          # hdiutil auto-sizing underestimates with large binaries and fails
+          # with "No space left on device"; give explicit headroom.
+          dmg_size_mb=$(( app_bytes / 1024 * 3 / 2 + 50 ))
           ok=0
           for attempt in 1 2 3 4 5; do
-            if hdiutil create -volname "千面浏览器" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out"; then
+            if hdiutil create -volname "千面浏览器" -srcfolder "$dmg_stage" -ov -format UDZO -size "${dmg_size_mb}m" "$dmg_out"; then
               ok=1
               break
             fi
